@@ -177,6 +177,19 @@ screen it runs before the game draws its interface, so text and HUD are never
 sharpened there. It adds contrast at edges, not detail, and too much of it
 rings.
 
+### Bands in dark gradients
+
+On a flat screen, a dark sky or a soft glow can show as flat steps rather than
+a smooth fade, and a monitor in HDR mode makes the steps plainer. The game
+writes its finished picture in 8 bits a channel, which is too few for a
+gradient that slow. `fix.smooth_gradients` keeps the picture in 16 bits from
+the game's own tone pass through the anti-aliasing and the sharpening, and
+spreads the last rounding as a faint moving grain. It is `on` by default and
+needs the anti-aliasing on. TAA, DLSS and DLAA always get it; FSR, XeSS and
+DittoSR only where the game renders at the display's size or above; it stands
+aside while XeSS Frame Generation runs. It does not make the picture an HDR
+one: brightness and colours stay the game's.
+
 ### Weapons fire and faces
 
 Lasers, tracers and other weapons fire are drawn into a layer of their own and

@@ -2,16 +2,18 @@
 
 ## Status
 
-- **State (2026-10-21): diagnosed; the fix was REVERTED and is not in any
-  release.** The artifact is undithered 8-bit banding of Elite's own bloom,
+- **State (2026-12-31): the fix is back in a new form, NOT YET FLOWN.**
+  `fix.smooth_gradients` (flat only, on by default) issues the game's own
+  tone draw a second time into a 16-bit picture, carries that through TAA,
+  DLSS or DLAA and the sharpening, and dithers the one rounding to 8 bits.
+  See "The 16-bit form (2026-12-31)" at the end.
+- **The first form (2026-10-21) was reverted before any release.** The artifact is undithered 8-bit banding of Elite's own bloom,
   at Bloom Medium, High and Ultra. The dither fix, `fix.smooth_gradients`,
   was flown flat and removed the bands (see "Fix A flown", base Elite,
   EDVR's AA off, flat System Map and loading screens, builds 332841 and
   334473). It was reverted in `d765c5b2` before the v0.20.1 tag: on the tag
   run it failed two `flat_temporal_test` gates (the flat F8 card's line
-  count and the flat draw hooks' begin-to-end window). The key, its
-  sources, shaders and rig are gone; Elite's bloom bands as before. A
-  return would start from that history and those two gates.
+  count and the flat draw hooks' begin-to-end window).
 - **What looked ugly on Sean's laptop was mostly the display.** KDE ran
   its AMOLED panel (AMS881KB01) in HDR, mapping SDR to 485 nits with 33%
   software brightness. That rendered the glow's faint tail as blotches
@@ -38,11 +40,9 @@
     floor (E8948389's fitted curve clamps inputs below about 0.0013 to
     0). A soft-toe experiment was built and discarded once HDR-off
     showed the rim was not the problem.
-- **Next:** none while the fix is reverted. The VR, EDHM and old map tone
-  dumps listed in the history below were for the reverted fix.
-- **Fix (historical, reverted in `d765c5b2`):** `smooth_gradients_ps.h` and
-  `smooth_gradients.cpp`, with the rig `tools/smooth_gradients_test` (101
-  checks under Wine's D3D11). None of these files exist at HEAD.
+- **Next:** one flat flight with DLSS on: a dark sky and a loading screen,
+  the setting on then off, and the log's "smooth gradients 5s" lines
+  (`16-bit` should count nearly every frame, `from-8-bit` and `refused` few).
 - **Environment:** flat, 1920x1200 output, DoF 2, Elite AA off. The map
   flight ran at SSAA 0.65 (HDR 1248x780); the lossless loading screens
   ran at HDR 1920x1200. Not tested: VR, where Elite's VR presets ship
@@ -396,3 +396,34 @@ this OLED in HDR mode renders near-black unevenly and cuts it hard to off.
 With HDR off it looked fine. A screenshot is taken before the compositor
 and the panel, so it cannot show this. Before chasing near-black on this
 machine again, check `kscreen-doctor -o` first.
+
+---
+
+## The 16-bit form (2026-12-31)
+
+NOT FLOWN. The first form replaced the game's tone shader with a dithered
+copy of it, so each look needed a shader of its own. This one leaves the
+shader alone:
+
+- **Capture.** The flat runtime already names Elite's tone draws. An admitted
+  one is issued a second time, with the game's own shader and bindings, into
+  an R16G16B16A16_UNORM image (`src/d3d11/smooth_gradients.cpp`). The game's
+  target gets its own draw first, untouched. Blending, a depth buffer, a
+  second target or a partial write mask leaves the draw alone.
+- **Identity.** The image serves a copy only when the frame, the picture and
+  the picture's one recorded writer match. A picture something else drew over
+  is widened from its 8 bits instead: that frame keeps its bands, and the
+  anti-aliasing keeps its history, because the formats do not change.
+- **Resolve.** `FlatMonoResolveFrame::precise` gives TAA, DLAA and DLSS a
+  16-bit input and output. FSR, FSR 4, XeSS and DittoSR upscaling keep their
+  8-bit input. The HDR route, at the display's size and above, reads the
+  16-bit image whatever the mode.
+- **Dither.** One compute pass after the sharpening: triangular noise, one
+  step either way, less near black and white so that both stay exact. The
+  grain changes each frame. The HUD layer is laid over it afterwards.
+- **Limits.** With supersampling the game's own downscale follows the dither
+  and averages part of it away. The fix stands aside while XeSS Frame
+  Generation runs, and does nothing with the anti-aliasing off.
+- **Proof so far.** `tools/smooth_gradients_test` on WARP, with the game's
+  8-bit picture as the control, and the `preciseColorGpuTests` unit of
+  `tools/flat_mono_resolve_test`.

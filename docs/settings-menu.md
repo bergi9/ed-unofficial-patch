@@ -280,8 +280,9 @@ only with both on), and its hint and refusal name the cause that applies.
 **2026-11-03: the row is on both menus.** VR's UI layer now smooths its HUD with the same key (`ui_layer.cpp`
 `uiLayerConfigure` reads it; `docs/ui-layer-2026-09-23.md`, "2026-11-03"), so the row's token is `menu performance`: it
 is on VR's Performance page, directly under UI quality, and on the flat tab (`kFlatPageRows` lists it, as before). The
-dim rule reads the running profile's own anti-aliasing: the flat mode in flat, `fix.temporal_aa` in VR. No row uses
-`flat_performance` today; the generator still supports the token. NOT FLOWN.
+dim rule reads the running profile's own anti-aliasing: the flat mode in flat, `fix.temporal_aa` in VR. No row used
+`flat_performance` from then until 2026-12-31, when Smooth gradients (`fix.smooth_gradients`, on or off, default on, live),
+directly under HUD Anti-Aliasing, took it. NOT FLOWN.
 `tools/gen_settings_schema.py` refuses the token on a key
 that is not in `[fix]` and on a key `kFlatPageRows` does not list (the row would be on no menu at all); the
 rigs `flat_sharpen_test` and `sharp_weapons_test` hold the placement, the dimming and VR's page. The installer's

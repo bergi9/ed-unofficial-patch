@@ -85,6 +85,7 @@
 #include "journal_watch.h"   // the map's GuiFocus (flatRuntimeMapFocusFrame): temporal AA off on the maps, and the map families' gate
 #include "dlaa.h"
 #include "flat_sharpen.h"
+#include "smooth_gradients.h"   // fix.smooth_gradients: the 16-bit tone picture and the dithered last step
 #include "flat_ui_layer_math.h"   // fix.ui_quality's flat layer: the target class and family rule its decision asks
 #include "../common/config.h"
 #include "../common/log.h"
@@ -1840,7 +1841,7 @@ bool sameResolvePlan(const FlatMonoResolvePreflight& a,const FlatMonoResolvePref
     return a.renderWidth==b.renderWidth && a.renderHeight==b.renderHeight && a.outputWidth==b.outputWidth &&
         a.outputHeight==b.outputHeight && a.evalWidth==b.evalWidth && a.evalHeight==b.evalHeight &&
         a.jitterCycle==b.jitterCycle &&
-        a.mode==b.mode && a.hdr==b.hdr && a.colorViewFormat==b.colorViewFormat &&
+        a.mode==b.mode && a.hdr==b.hdr && a.precise==b.precise && a.colorViewFormat==b.colorViewFormat &&
         a.depthViewFormat==b.depthViewFormat && a.colorViewIsTexture2D==b.colorViewIsTexture2D &&
         a.depthViewIsTexture2D==b.depthViewIsTexture2D && a.colorMostDetailedMip==b.colorMostDetailedMip &&
         a.depthMostDetailedMip==b.depthMostDetailedMip && a.colorViewMipLevels==b.colorViewMipLevels &&
@@ -3967,6 +3968,7 @@ void flatRuntimeResize() {
     // composited (none of them the back buffer, all of them released), and the door, so a fresh one arms the layer.
     flatUiLayerRelease();
     flatStarGlowRelease();   // visual.star_glow: the star layer is the scene target's size, made afresh by the next star frame
+    smoothGradientsRelease();   // fix.smooth_gradients: its two images, made afresh by the next treated frame
     flatDofBlurRelease();    // the depth-of-field blur's average: made afresh by the next composite
     s.drawPackets.cancel();
     // A reset (or the mode turned off) ends a stand-down: the new contract may well be
@@ -4769,6 +4771,7 @@ void flatRuntimePresent(IDXGISwapChain* swap, uint64_t frame, HRESULT hr, UINT f
     // never ran still prints its line, with every count zero.
     flatStarGlowFrame(frame + 1, s.frameLive);
     flatDofBlurFrame(frame + 1);
+    smoothGradientsFrame(frame + 1);
     flatMonoResolveFrame(frame + 1);
     s.untrusted.pollMask(s.context.Get());
     if(frame && frame%300==0 &&
@@ -4918,6 +4921,7 @@ void flatRuntimePresent(IDXGISwapChain* swap, uint64_t frame, HRESULT hr, UINT f
     flatUiLayerNoteDevice(s.device.Get());
     flatStarGlowNoteDevice(s.device.Get());
     flatDofBlurNoteDevice(s.device.Get());
+    smoothGradientsNoteDevice(s.device.Get());
     flatFgOnFootHudNoteDevice(s.device.Get());
     // Stand-down (flat_standdown.h): what the frame that just ended showed about its
     // chain, and the mode of the frame that starts now. Before anything below reads s.work.
@@ -5397,6 +5401,7 @@ void flatRuntimePresent(IDXGISwapChain* swap, uint64_t frame, HRESULT hr, UINT f
             (unsigned long long)s.dofCompositesAccepted,(unsigned long long)s.dofCompositesRefused,(unsigned long long)s.dofLastFrame,
             s.dofLastMask,flatRuntimeConflictName(s.dofLastSourceBad));
         flatDofBlurLogWindow();
+        smoothGradientsLogWindow();
         // The steady-detail rule (always on: the resolver is handed steadyDetail = true at both treatment call sites), every window while a
         // temporal mode runs, zeros included: the resolves whose prep ran the depth check against last frame's depth (ran) and the ones
         // that could not (skipped: a reset frame is neither). "depth-check=0/0" is no frame reaching the resolver in the window; ran=0 with
@@ -6617,6 +6622,16 @@ void flatOffscreenRecord(State& s, const FlatRuntimeDraw& d, const FlatPairFacts
     s.offscreen.record(s.prefix.frame, key, d);
     flatRuntimeRecordReduceMemo(s.prefix, d, s.offscreen.reduceMemo());
     ++s.offscreenCounts.recorded;
+}
+// fix.smooth_gradients, for this frame: XeSS Frame Generation makes its frames from the picture the copy reads, and noise is not to be moved
+// with it, so the fix stands aside while that runs.
+bool smoothGradientsWanted() { return smoothGradientsOn() && !xessFgWanted(); }
+// The 16-bit picture for the output copy's source, `color`: the tone draw's second issue while that draw is the picture's only writer this
+// frame, else the 8-bit picture itself in 16 bits (smooth_gradients.h, THE IDENTITY).
+ID3D11ShaderResourceView* preciseCopyColor(const State& s, ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* game, const void* color) {
+    const FlatRuntimeTarget* target = flat_copy_detail::findTarget(s.prefix, color);
+    const bool alone = target && target->writes.draws == 1 && !target->hdrBad;
+    return smoothGradientsInput(ctx, s.prefix.frame, game, alone ? target->writes.first : 0);
 }
 void armFastForwardCert(const State& s, char kind, forward_light::Issue& issue, uint64_t& certEpoch) noexcept {
     if (issue.kind != forward_light::Issue::Geometry || kind == 'G' || kind == 'F') return;
@@ -8055,10 +8070,14 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
         if (!uiTake && !copy) flatUiLayerNoteSceneDraw(ctx, count, instances, kind);
     }
     if (!copy) {
+        // fix.smooth_gradients: a tone pass is issued once more into the 16-bit image (uiReissue). The record above has already given this
+        // draw its sequence, which is how the copy knows the image is this frame's and stands for the picture it reads.
+        preciseTone = smoothGradientsShape(kind, count, instances, startInstance, k.color, s.prefix.output, k.depth, k.format) &&
+            smoothGradientsWanted() && smoothGradientsToneDraw(ctx, s.prefix.frame, s.prefix.sequence);
         // The draw did nothing but what the offscreen fast path does when none of the blocks above planned, started or changed anything of its own.
         const bool plain = !tone && !producer && !projection && !projectionPlan && !deferredPlan && !drawCaptureStarted && !drawPacket &&
             !weaponFootprintStarted && !overlayPlanned && !d.overlayProtected && !d.alternateHdr && !d.firstPersonCohort && !foregroundPlanned &&
-            !untrustedPlanned && !domainPlanned && !uiTake && !uiTone && !uiComposite && !replaced && !hdrTrigger && cameraProbeAttempt == 0 && !starTouched;
+            !untrustedPlanned && !domainPlanned && !uiTake && !uiTone && !uiComposite && !replaced && !hdrTrigger && !preciseTone && cameraProbeAttempt == 0 && !starTouched;
         flatOffscreenRecord(s, d, pairFact, offscreenArgs, auditing, plain, offscreenTargetsBefore, offscreenUncertainBefore);
         if (!lightPayloadToken && !drawPacket && !domainPlanned && !uiTake && !uiComposite && !uiGlow && !dofBlur &&
             !flatRuntimeNeedsActualDraw(weaponFootprintStarted, overlayPlanned, foregroundPlanned, untrustedPlanned))
@@ -8077,7 +8096,10 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
             ctx->PSGetShaderResources(0, 1, &original);
             Ptr<ID3D11Resource> actualColor; if (original) original->GetResource(&actualColor);
             if (actualColor.Get() == selected.color) {
-                ID3D11ShaderResourceView* sharpened = flatSharpenView(ctx, original);
+                // fix.smooth_gradients: the 16-bit tone picture is what is sharpened, and the last step into 8 bits is dithered.
+                ID3D11ShaderResourceView* precise = smoothGradientsWanted() ? preciseCopyColor(s, ctx, original, selected.color) : nullptr;
+                ID3D11ShaderResourceView* sharpened = flatSharpenView(ctx, precise ? precise : original);
+                if (precise) sharpened = smoothGradientsDither(ctx, s.prefix.frame, sharpened);
                 if (sharpened && sharpened != original) { ctx->PSSetShaderResources(0, 1, &sharpened); replaced = true; ownedOutput = true; }
             }
         }
@@ -8154,6 +8176,9 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
     }
     FlatMonoResolveFrame f{}; f.color = original; f.depth = s.depthView.Get(); f.renderWidth = selected.renderWidth; f.renderHeight = selected.renderHeight;
     f.outputWidth = selected.outputWidth; f.outputHeight = selected.outputHeight; f.frame = s.prefix.frame; f.mode = s.engine;
+    // fix.smooth_gradients: the resolve reads the 16-bit tone picture, and what it returns is dithered into 8 bits below.
+    if (smoothGradientsWanted() && flatMonoResolvePreciseMode(f.mode))
+        if (ID3D11ShaderResourceView* precise = preciseCopyColor(s, ctx, original, selected.color)) { f.color = precise; f.precise = true; }
     f.jitterCycle=s.phase.phaseCount;
     // The refusal census on the copy route too (render below the output: DLSS or FSR upscaling), as on the HDR route.
     f.refusalView = s.refusalView ? 1u : 0u;
@@ -8186,8 +8211,8 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
     if(s.projection && SUCCEEDED(actualColor.As(&colorTexture))) {
         D3D11_TEXTURE2D_DESC colorDesc{},depthDesc{};D3D11_SHADER_RESOURCE_VIEW_DESC colorView{},depthViewDesc{};
         colorTexture->GetDesc(&colorDesc);s.sceneDepth->GetDesc(&depthDesc);
-        original->GetDesc(&colorView);s.depthView->GetDesc(&depthViewDesc);
-        FlatMonoResolvePreflight plan{};
+        f.color->GetDesc(&colorView);s.depthView->GetDesc(&depthViewDesc);
+        FlatMonoResolvePreflight plan{};plan.precise=f.precise;
         plan.renderWidth=f.renderWidth;plan.renderHeight=f.renderHeight;plan.outputWidth=f.outputWidth;plan.outputHeight=f.outputHeight;
         plan.mode=f.mode;plan.jitterCycle=f.jitterCycle;
         plan.colorViewFormat=colorView.Format;plan.depthViewFormat=depthViewDesc.Format;
@@ -8354,6 +8379,7 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
             const bool easu=flatMonoResolveLastSpatialWasEasu();
             const bool smaa=easu&&flatMonoResolveLastSpatialWasSmaa();
             ID3D11ShaderResourceView* spatial=easu?outputView.Get():flatSharpenView(ctx,outputView.Get());
+            if (f.precise) spatial=smoothGradientsDither(ctx,s.prefix.frame,spatial);
             ctx->PSSetShaderResources(0,1,&spatial);replaced=true;ownedOutput=true;
             s.treated=true;s.temporalAccepted=false;s.havePrevious=false;s.reason="map-temporal-off";
             flatUiLayerMapAaCopy(true,easu,smaa);
@@ -8369,7 +8395,7 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
         return;
     }
     fetchCelestialRecords(ctx, f);   // planet patch motion: this frame's records for the resolve's t18
-    concoursePaneBakeFrame(ctx, f.color, f.depth, f.camera, f.renderWidth, f.renderHeight);   // TEMPORARY (docs\concourse-cull-2026-11-05.md): one relaxed load when no bake runs
+    concoursePaneBakeFrame(ctx, original, f.depth, f.camera, f.renderWidth, f.renderHeight);   // TEMPORARY (docs\concourse-cull-2026-11-05.md): one relaxed load when no bake runs
     f.keepOffscreenMotion = s.engine == FlatMonoResolveMode::Xess && xessFgWanted();   // frame generation's edge strip (xess_fg.h)
     if (!flatMonoResolve(s.device.Get(), ctx, f, &outputView, &s.reason)) {
         const char* temporalReason=s.reason;
@@ -8379,7 +8405,7 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
         // count spatial recovery as a temporal evaluation/history success.
         if(flatMonoResolveSpatialFallback(s.device.Get(),ctx,f,&outputView,&fallbackReason)) {
             refuse(s);++s.spatialFallbacks;
-            ID3D11ShaderResourceView* fallback=outputView.Get();ctx->PSSetShaderResources(0,1,&fallback);replaced=true;ownedOutput=true;s.treated=true;
+            ID3D11ShaderResourceView* fallback=f.precise?smoothGradientsDither(ctx,s.prefix.frame,outputView.Get()):outputView.Get();ctx->PSSetShaderResources(0,1,&fallback);replaced=true;ownedOutput=true;s.treated=true;
             s.reason="spatial-fallback";
             if(s.spatialFallbacks<=4)Log::get().note("flat runtime fallback: temporal=%s output=spatial history=invalid raster-phase=(%.4g,%.4g)",temporalReason,f.jitterX,f.jitterY);
         } else {
@@ -8392,8 +8418,10 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
     // fix.render_sharpness: the resolve's output through the shared RCAS pass, before the game's own copy
     // samples it (flat_sharpen.h). The interface is drawn after that copy, so it is never sharpened. At 0,
     // after a refusal or for a view the pass cannot use this is the resolve's own view; never in place.
-    ID3D11ShaderResourceView* replacement = flatSharpenView(ctx, outputView.Get()); ctx->PSSetShaderResources(0, 1, &replacement); replaced = true;
-    // TAA returns its ping-pong history buffer when unsharpened (cannot be overwritten in place);
+    ID3D11ShaderResourceView* replacement = flatSharpenView(ctx, outputView.Get());
+    if (f.precise) replacement = smoothGradientsDither(ctx, s.prefix.frame, replacement);
+    ctx->PSSetShaderResources(0, 1, &replacement); replaced = true;
+    // TAA returns its ping-pong history buffer when neither sharpened nor dithered (cannot be overwritten in place);
     // all other engines output a dedicated finish buffer, and RCAS always writes its own buffer.
     ownedOutput = (s.engine != FlatMonoResolveMode::Taa) || (replacement != outputView.Get());
     s.previous = selected; s.previousColor = actualColor; s.havePrevious = s.treated = true; s.temporalAccepted=true;s.lastMs = now; ++s.accepted;
@@ -8429,10 +8457,12 @@ bool FlatRuntimeDrawScope::recover(const char* temporalReason) {
     FlatMonoResolveFrame f{};f.color=original;f.renderWidth=desc.Width;f.renderHeight=desc.Height;
     f.outputWidth=s.prefix.width;f.outputHeight=s.prefix.height;f.mode=s.engine;
     f.jitterX=s.phase.currentX;f.jitterY=s.phase.currentY;
+    if(valid && smoothGradientsWanted() && flatMonoResolvePreciseMode(f.mode))
+        if(auto* precise=preciseCopyColor(s,ctx,original,inResource.Get())) {f.color=precise;f.precise=true;}
     Ptr<ID3D11ShaderResourceView> outputView;const char* reason="unverified-copy-handoff";
     if(valid && flatMonoResolveSpatialFallback(s.device.Get(),ctx,f,&outputView,&reason)) {
         ++s.spatialFallbacks;s.treated=true;
-        auto* replacement=outputView.Get();ctx->PSSetShaderResources(0,1,&replacement);replaced=true;ownedOutput=true;
+        auto* replacement=f.precise?smoothGradientsDither(ctx,s.prefix.frame,outputView.Get()):outputView.Get();ctx->PSSetShaderResources(0,1,&replacement);replaced=true;ownedOutput=true;
         if(s.spatialFallbacks<=8)Log::get().note("flat runtime early fallback: frame=%llu temporal=%s output=spatial phase=(%.5g,%.5g) history=invalid",
             (unsigned long long)s.prefix.frame,temporalReason,f.jitterX,f.jitterY);
         return true;

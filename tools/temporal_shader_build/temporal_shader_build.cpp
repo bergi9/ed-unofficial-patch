@@ -23,6 +23,7 @@
 #include "../../src/d3d11/eye_jump_lattice_shader.h"
 #include "../../src/d3d11/reticle_depth_shader.h"   // F85c: the reticle's hit-depth march
 #include "../../src/d3d11/head_containment_shader.h"   // F119: the head containment depth grid
+#include "../../src/d3d11/smooth_gradients_shader.h"
 #include "../../src/d3d11/concourse_pane_shaders.h"    // the concourse cull's bake, backdrop and pane shaders, as text built from the cull core's constants
 #include "../../src/d3d11/visor_census_shader.h"   // F121b: the census of the HDR scene after the visor draw
 #include "../../src/d3d11/fixed_shader_source.h"
@@ -511,6 +512,8 @@ static int generateTemporal(const Options& o) {
         {"kFlatMonoPrepBytecode", "flat_mono_prep_cs", "prep", nullptr, {}, true},
         {"kFlatOriginOpticalBytecode", "flat_origin_optical_cs", "main", nullptr, {}, false, edvr::kFlatOriginOpticalCsHlsl},
         {"kFlatDofBlurBytecode", "flat_dof_blur_cs", "main", nullptr, {}, false, edvr::kFlatDofBlurCsHlsl},
+        // fix.smooth_gradients (smooth_gradients_shader.h): the 16-bit copy and the dithered last step into 8 bits, one entry.
+        {"kSmoothGradientsBytecode", "smooth_gradients_cs", "main", nullptr, {}, false, edvr::kSmoothGradientsCsHlsl},
         {"kFlatMonoTaaBytecode", "flat_mono_taa_cs", "taa", nullptr, {}, true},
         {"kFlatMonoFinishBytecode", "flat_mono_finish_cs", "finish", nullptr, {}, true},
         {"kFlatMonoSpatialBytecode", "flat_mono_spatial_cs", "spatial", nullptr, {}, true},

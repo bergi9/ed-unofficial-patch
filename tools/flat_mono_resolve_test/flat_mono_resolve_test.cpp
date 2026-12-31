@@ -111,6 +111,7 @@ const ShardUnit kUnits[]={
     {"staleRecordGpuTests",4},{"vehicleFrameGpuTests",5},{"taaHistoryDepthGpuTests",5},{"contextIsolationGpuTests",2},
     {"originOpticalGpuTests",5},
     {"flatDofBlurGpuTests",1},
+    {"preciseColorGpuTests",1},
     {"flatCelestialGpuTests",5},
     {"offscreenMotionGpuTests",3},
 };
@@ -362,6 +363,7 @@ bool dittoEvaluate(ID3D11DeviceContext* c,unsigned slot,const char*,const DittoF
 #include "flat_celestial_gpu_tests.h"   // planet patch motion in the prep: the tangents, and the shipped prep with a planet record bound and not (2026-10-15)
 #include "flat_origin_ambiguity_gpu_tests.h"
 #include "flat_origin_optical_gpu_tests.h"
+#include "flat_precise_color_gpu_tests.h"   // the copy route with a 16-bit colour (fix.smooth_gradients)
 #include "flat_dof_blur_gpu_tests.h"   // the depth-of-field blur's average: the production shader over a jitter cycle of frames
 int main(int argc,char** argv) {
     const bool printGoldens=argc==2 && !std::strcmp(argv[1],"--print-goldens"); // --self-test plus the recorded key-off hashes, for re-recording
@@ -443,6 +445,7 @@ int main(int argc,char** argv) {
         if(shardRuns("vehicleFrameGpuTests"))timedSuite("vehicleFrameGpuTests",[&]{return vehicleFrameGpuTests(device.Get(),context.Get());});
         if(shardRuns("staleRecordGpuTests"))timedSuite("staleRecordGpuTests",[&]{return staleRecordGpuTests(device.Get(),context.Get());});
         if(shardRuns("originOpticalGpuTests"))timedSuite("originOpticalGpuTests",[&]{return originOpticalGpuTests(device.Get(),context.Get());});
+        if(shardRuns("preciseColorGpuTests"))timedSuite("preciseColorGpuTests",[&]{return preciseColorGpuTests(device.Get(),context.Get());});
         if(shardRuns("flatDofBlurGpuTests"))timedSuite("flatDofBlurGpuTests",[&]{return flatDofBlurGpuTests(device.Get(),context.Get());});
         // EDVR's own TAA's history depth check (section 104): the best of four texels, shared with the check above. A jittered silhouette keeps its
         // history, a true disocclusion still resets, and both tests against the kernel with the old single-texel rule (and others) in: they must fail.

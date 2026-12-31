@@ -237,11 +237,11 @@ public:
             if(!texture || used_>=items_.size())return false;
             auto& item=items_[used_];texture->GetDesc(&item.desc);const auto& d=item.desc;
             const uint32_t bpp=d.Format==DXGI_FORMAT_R32G32B32A32_FLOAT?16:d.Format==DXGI_FORMAT_R8_UNORM?1:
-                (d.Format==DXGI_FORMAT_R32G32_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT?8:4);
+                (d.Format==DXGI_FORMAT_R32G32_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_UNORM?8:4);
             const bool format=d.Format==DXGI_FORMAT_R8_UNORM || d.Format==DXGI_FORMAT_R32_FLOAT ||
                 d.Format==DXGI_FORMAT_R16G16_FLOAT || d.Format==DXGI_FORMAT_R8G8B8A8_UNORM ||
                 d.Format==DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format==DXGI_FORMAT_R32G32_FLOAT ||
-                d.Format==DXGI_FORMAT_R11G11B10_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format==DXGI_FORMAT_R32G32B32A32_FLOAT;
+                d.Format==DXGI_FORMAT_R11G11B10_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format==DXGI_FORMAT_R16G16B16A16_UNORM || d.Format==DXGI_FORMAT_R32G32B32A32_FLOAT;
             if(!format || !d.Width || !d.Height || d.Width>16384 || d.Height>16384 || d.MipLevels!=1 || d.ArraySize!=1 || d.SampleDesc.Count!=1)return false;
             if(hdr) {
                 const DXGI_FORMAT expected=used_==6?d.Format:

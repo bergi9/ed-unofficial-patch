@@ -346,6 +346,12 @@ void panelTable(const std::string& root, const std::string& gen) {
     check(m3b && std::strcmp(m3b->key, "hud_antialiasing") == 0,
           "control: a gate without fix.hud_antialiasing is caught, by name (unlisted, the row could never turn the smoothing on)");
     check(runtimeProfileAllowsKey("fix.hud_antialiasing"), "the flat gate reads fix.hud_antialiasing");
+    const auto lacksSmooth = [](const char* dotted) {
+        return runtimeProfileAllowsKey(dotted) && std::strcmp(dotted, "fix.smooth_gradients") != 0;
+    };
+    const FlatPageRow* m3c = flatPageFirstRefused(lacksSmooth);
+    check(m3c && std::strcmp(m3c->key, "smooth_gradients") == 0,
+          "control: a gate without fix.smooth_gradients is caught, by name (unlisted, the row could never turn the fix on)");
     const auto lacksIntro = [](const char* dotted) {
         return runtimeProfileAllowsKey(dotted) && std::strcmp(dotted, "visual.intro_video") != 0;
     };
@@ -482,12 +488,12 @@ void panelTable(const std::string& root, const std::string& gen) {
                                         {"fix", "dittosr_sharpness"}, {"fix", "dittosr_frame_weight"}, {"fix", "dittosr_anti_shimmer"}, {"fix", "dittosr_sharpen"},
                                         {"fix", "xess_frame_generation"}, {"fix", "xess_generated_frames"},
                                         {"fix", "render_sharpness"}, {"fix", "ui_quality"},
-                                        {"fix", "hud_antialiasing"}, {"fix", "optimized_stations"}, {"fix", "station_window_distance"}, {"fix", "skip_rooms_behind_doors"},
+                                        {"fix", "hud_antialiasing"}, {"fix", "smooth_gradients"}, {"fix", "optimized_stations"}, {"fix", "station_window_distance"}, {"fix", "skip_rooms_behind_doors"},
                                         {"menu", "monitor_panel_view"}, {"menu", "fps_overlay_lock"}};
-        bool same = kFlatPageRowCount == 16;
-        for (size_t i = 0; same && i < 16; ++i)
+        bool same = kFlatPageRowCount == 17;
+        for (size_t i = 0; same && i < 17; ++i)
             same = std::strcmp(kFlatPageRows[i].section, order[i][0]) == 0 && std::strcmp(kFlatPageRows[i].key, order[i][1]) == 0;
-        check(same, "the Performance tab has the flat page's sixteen rows in their order (DittoSR's four rows under the DLSS preset, the two XeSS Frame Generation rows under those, HUD Anti-Aliasing directly under UI quality, "
+        check(same, "the Performance tab has the flat page's seventeen rows in their order (DittoSR's four rows under the DLSS preset, the two XeSS Frame Generation rows under those, HUD Anti-Aliasing directly under UI quality, Smooth gradients under that, "
                     "Window 3D distance directly under Optimized stations, Skip closed rooms under that)");
     }
     // The XeSS Frame Generation rows (2026-11-12): read through the gate. The page omits them until Anti-aliasing is XeSS, and omits the frames row until

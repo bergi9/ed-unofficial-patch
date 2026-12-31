@@ -367,10 +367,11 @@ struct State {
     Image color, rawOverlay, depth[2], motion, rejection, expected, output[2], outputDomain[2];
     uint32_t width=0, height=0, outWidth=0, outHeight=0, evalWidth=0, evalHeight=0, current=0;
     // The spatial recovery's own images (spatialImages), for a frame the temporal set above does not fit: the input copy by format ([0] the
-    // copy route's RGBA8, [1] the HDR route's R11G11B10F) at the render size, and the copy route's output at the evaluation size. Each is made
+    // copy route's RGBA8, [1] the HDR route's R11G11B10F, [2] the 16-bit copy route's) at the render size, and the copy route's output at the evaluation size. Each is made
     // on first use and kept; resources() never touches them.
-    Image spatialColor[2], spatialOutput;
-    uint32_t spatialColorW[2]={0,0}, spatialColorH[2]={0,0}, spatialOutW=0, spatialOutH=0;
+    Image spatialColor[3], spatialOutput;
+    uint32_t spatialColorW[3]={0,0,0}, spatialColorH[3]={0,0,0}, spatialOutW=0, spatialOutH=0;
+    bool spatialOutPrecise=false;
     // The steady-detail depth check's previous depth (FlatMonoResolveFrame::steadyDetail). TAA keeps last frame's depth in depth[current^1]
     // already; the other backends keep none, so depth[1] is made on the first frame that asks, and while frames ask, the depth the
     // backend is handed alternates between the two images: depthLast is the one the previous frame wrote (0 for every frame that did not ask).
@@ -378,6 +379,7 @@ struct State {
     bool prevDepthDirect=false;
     uint64_t lastFrame=0;
     FlatMonoResolveMode mode=FlatMonoResolveMode::Taa;
+    bool precise=false;   // the resources are the 16-bit copy route's (FlatMonoResolveFrame::precise)
     bool hdr=false;   // the resources below are the HDR route's (an HDR input copy, fp16 outputs)
     bool history=false;
     bool untrustedCoverageLast=false;
@@ -555,6 +557,7 @@ bool preflightMetadataValid(const FlatMonoResolvePreflight& f,const char** reaso
         return false;
     }
     const bool colorFormat=f.hdr ? f.colorViewFormat==DXGI_FORMAT_R11G11B10_FLOAT
+        : f.precise ? (f.colorViewFormat==DXGI_FORMAT_R16G16B16A16_UNORM && flatMonoResolvePreciseMode(f.mode))
         : (f.colorViewFormat==DXGI_FORMAT_R8G8B8A8_UNORM || f.colorViewFormat==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
     const bool depthFormat=f.depthViewFormat==DXGI_FORMAT_R32_FLOAT ||
         f.depthViewFormat==DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS ||
@@ -695,13 +698,13 @@ bool resources(const FlatMonoResolveFrame& f,const char** reason) {
     // cache keyed only on mode/R/D would hand a D-sized cache to a cut E, and
     // the finish pass would fill only the E rectangle of it.
     if(g.width==f.renderWidth && g.height==f.renderHeight && g.outWidth==f.outputWidth &&
-       g.outHeight==f.outputHeight && g.mode==f.mode && g.hdr==f.hdr &&
+       g.outHeight==f.outputHeight && g.mode==f.mode && g.hdr==f.hdr && g.precise==f.precise &&
        g.evalWidth==evalW && g.evalHeight==evalH)return true;
     ++stats.allocations;
     g.color={};g.rawOverlay={};g.depth[0]={};g.depth[1]={};g.motion={};g.rejection={};g.expected={};g.output[0]={};g.output[1]={};
     g.outputDomain[0]={};g.outputDomain[1]={};g.untrustedCoverageLast=false;
     g.klass={};g.classWidth=g.classHeight=0;   // the refusal census's class texture is the render size: made again by a frame that asks
-    g.width=g.height=g.outWidth=g.outHeight=0;g.evalWidth=g.evalHeight=0;g.current=0;g.depthLast=0;g.prevDepthDirect=false;g.history=false;g.hdr=false;
+    g.width=g.height=g.outWidth=g.outHeight=0;g.evalWidth=g.evalHeight=0;g.current=0;g.depthLast=0;g.prevDepthDirect=false;g.history=false;g.hdr=g.precise=false;
     const bool taa=f.mode==FlatMonoResolveMode::Taa;
     // The images' names for the HDR route's crumbs: which of the private textures each creation is.
     const auto role=[&](const Image& i)->const char* {
@@ -722,6 +725,14 @@ bool resources(const FlatMonoResolveFrame& f,const char** reason) {
             make(g.output[0],DXGI_FORMAT_R16G16B16A16_FLOAT,true) &&
             (!taa || (make(g.output[1],DXGI_FORMAT_R16G16B16A16_FLOAT,true) && make(g.depth[1],DXGI_FORMAT_R32_FLOAT) &&
                       make(g.expected,DXGI_FORMAT_R32_FLOAT)));
+    } else if(f.precise) {
+        // The 16-bit copy route (fix.smooth_gradients). TAA's history and the finished picture are UNORM, which clamps them to 0..1 as the
+        // 8-bit ones do; a backend writes its output in half float, the format it is documented to take.
+        made=make(g.color,DXGI_FORMAT_R16G16B16A16_UNORM,false,false) && make(g.depth[0],DXGI_FORMAT_R32_FLOAT) &&
+            make(g.motion,DXGI_FORMAT_R16G16_FLOAT) && make(g.rejection,DXGI_FORMAT_R8_UNORM) &&
+            make(g.output[0],taa?DXGI_FORMAT_R16G16B16A16_UNORM:DXGI_FORMAT_R16G16B16A16_FLOAT,true) &&
+            make(g.output[1],DXGI_FORMAT_R16G16B16A16_UNORM,true) &&
+            (!taa || (make(g.depth[1],DXGI_FORMAT_R32_FLOAT) && make(g.expected,DXGI_FORMAT_R32_FLOAT)));
     } else {
         made=make(g.color,DXGI_FORMAT_R8G8B8A8_UNORM,false,false) && make(g.depth[0],DXGI_FORMAT_R32_FLOAT) &&
             make(g.motion,DXGI_FORMAT_R16G16_FLOAT) && make(g.rejection,DXGI_FORMAT_R8_UNORM) &&
@@ -731,18 +742,19 @@ bool resources(const FlatMonoResolveFrame& f,const char** reason) {
     }
     if(!made)return fail(reason,"flat-resolve-texture-create-failed");
     g.width=f.renderWidth;g.height=f.renderHeight;g.outWidth=f.outputWidth;g.outHeight=f.outputHeight;g.mode=f.mode;
-    g.evalWidth=evalW;g.evalHeight=evalH;g.hdr=f.hdr;
+    g.evalWidth=evalW;g.evalHeight=evalH;g.hdr=f.hdr;g.precise=f.precise;
     return true;
 }
 // `hdr`: the colour is the game's HDR scene target H itself (FlatMonoResolveFrame::hdr): an R11G11B10_FLOAT shader
 // view over an R11G11B10_FLOAT texture the game also renders into, because the result goes back through a render-target
 // view the resolver makes over it.
-bool inputTexture(ID3D11ShaderResourceView* view,uint32_t width,uint32_t height,bool color,ComPtr<ID3D11Texture2D>& out,bool hdr=false,bool requireTarget=true) {
+bool inputTexture(ID3D11ShaderResourceView* view,uint32_t width,uint32_t height,bool color,ComPtr<ID3D11Texture2D>& out,bool hdr=false,bool requireTarget=true,bool precise=false) {
     if(!view)return false;
     D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
     if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || srv.Texture2D.MostDetailedMip!=0 ||
        (srv.Texture2D.MipLevels!=1 && srv.Texture2D.MipLevels!=UINT(-1)))return false;
-    if(color && !hdr && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)return false;
+    if(color && precise && (hdr || srv.Format!=DXGI_FORMAT_R16G16B16A16_UNORM))return false;
+    if(color && !hdr && !precise && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM && srv.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)return false;
     if(color && hdr && srv.Format!=DXGI_FORMAT_R11G11B10_FLOAT)return false;
     if(!color && srv.Format!=DXGI_FORMAT_R32_FLOAT && srv.Format!=DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS &&
        srv.Format!=DXGI_FORMAT_R24_UNORM_X8_TYPELESS && srv.Format!=DXGI_FORMAT_R16_UNORM)return false;
@@ -1151,6 +1163,7 @@ static FlatMonoResolvePreflightResult preflightBody(ID3D11Device* device,
     frame.outputWidth=planned.outputWidth;frame.outputHeight=planned.outputHeight;
     frame.mode=planned.mode;
     frame.hdr=planned.hdr;
+    frame.precise=planned.precise;
     frame.evalWidth=planned.evalWidth;frame.evalHeight=planned.evalHeight;
     // The HDR route's pixel-shader half is part of what must be ready before a frame may be jittered for it.
     if(planned.hdr && !initializeHdr(device,&why)) {
@@ -1177,7 +1190,7 @@ static FlatMonoResolvePreflightResult preflightBody(ID3D11Device* device,
         g.width==planned.renderWidth && g.height==planned.renderHeight &&
         g.outWidth==planned.outputWidth && g.outHeight==planned.outputHeight &&
         g.evalWidth==plannedEvalW && g.evalHeight==plannedEvalH &&
-        g.mode==planned.mode && g.hdr==planned.hdr;
+        g.mode==planned.mode && g.hdr==planned.hdr && g.precise==planned.precise;
     if(!result.spatialFallbackReady) {
         result.status=FlatMonoResolvePreflightStatus::FallbackUnavailable;
         result.reason="flat-preflight-spatial-output-not-ready";
@@ -1268,6 +1281,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     if(f.mode!=FlatMonoResolveMode::Taa && f.mode!=FlatMonoResolveMode::Dlaa && f.mode!=FlatMonoResolveMode::Dlss &&
        f.mode!=FlatMonoResolveMode::Fsr && f.mode!=FlatMonoResolveMode::Xess &&
        f.mode!=FlatMonoResolveMode::Ditto && f.mode!=FlatMonoResolveMode::Fsr4)return fail(reason,"flat-resolve-invalid-mode");
+    if(f.precise && (f.hdr || !flatMonoResolvePreciseMode(f.mode)))return fail(reason,"flat-resolve-precise-colour-unsupported");
     // The upscaler slot (FlatMonoResolveFrame::slot): a slot no engine has refuses the frame here, before anything is made or written.
     if(f.slot>=kUpscalerSlots)return fail(reason,"flat-resolve-invalid-slot");
     if(f.mode==FlatMonoResolveMode::Xess && f.slot!=0)return fail(reason,"flat-xess-slot-zero-only");
@@ -1325,7 +1339,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     const bool overlay=f.cleanColor || f.overlayCoverage;
     if(overlay && (!hdr || !f.cleanColor || !f.overlayCoverage))
         return fail(reason,"flat-resolve-overlay-input-pair-incomplete");
-    if(!inputTexture(f.color,f.renderWidth,f.renderHeight,true,color,hdr) ||
+    if(!inputTexture(f.color,f.renderWidth,f.renderHeight,true,color,hdr,true,f.precise) ||
        !inputTexture(f.depth,f.renderWidth,f.renderHeight,false,depth))return fail(reason,"flat-resolve-input-view-mismatch");
     if(overlay) {
         if(!inputTexture(f.cleanColor,f.renderWidth,f.renderHeight,true,cleanColor,true,false) ||
@@ -1888,17 +1902,17 @@ static bool ensureSmaa(ID3D11Device* device,uint32_t renderW,uint32_t renderH) {
 bool spatialImages(const FlatMonoResolveFrame& f,uint32_t evalW,uint32_t evalH,Image** in,Image** out,const char** reason) {
     const bool hdr=f.hdr;
     *in=*out=nullptr;
-    if(g.color.texture && g.color.srv && g.hdr==hdr && g.width==f.renderWidth && g.height==f.renderHeight &&
+    if(g.color.texture && g.color.srv && g.hdr==hdr && g.precise==f.precise && g.width==f.renderWidth && g.height==f.renderHeight &&
        (hdr || (g.output[1].texture && g.output[1].srv && g.output[1].uav && g.evalWidth==evalW && g.evalHeight==evalH))) {
         *in=&g.color;
         if(!hdr)*out=&g.output[1];
         return true;
     }
-    const size_t k=hdr?1:0;
+    const size_t k=hdr?1:f.precise?2:0;
     Image& color=g.spatialColor[k];
     if(!color.texture || g.spatialColorW[k]!=f.renderWidth || g.spatialColorH[k]!=f.renderHeight) {
         color={};g.spatialColorW[k]=g.spatialColorH[k]=0;
-        if(!image(g.device.Get(),f.renderWidth,f.renderHeight,hdr?DXGI_FORMAT_R11G11B10_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM,color,false,
+        if(!image(g.device.Get(),f.renderWidth,f.renderHeight,hdr?DXGI_FORMAT_R11G11B10_FLOAT:f.precise?DXGI_FORMAT_R16G16B16A16_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM,color,false,
                   "spatial-color")) {
             color={};
             return fail(reason,"flat-spatial-texture-create-failed");
@@ -1907,13 +1921,13 @@ bool spatialImages(const FlatMonoResolveFrame& f,uint32_t evalW,uint32_t evalH,I
     }
     *in=&color;
     if(hdr)return true;
-    if(!g.spatialOutput.texture || g.spatialOutW!=evalW || g.spatialOutH!=evalH) {
+    if(!g.spatialOutput.texture || g.spatialOutW!=evalW || g.spatialOutH!=evalH || g.spatialOutPrecise!=f.precise) {
         g.spatialOutput={};g.spatialOutW=g.spatialOutH=0;
-        if(!image(g.device.Get(),evalW,evalH,DXGI_FORMAT_R8G8B8A8_TYPELESS,g.spatialOutput,true,"spatial-output")) {
+        if(!image(g.device.Get(),evalW,evalH,f.precise?DXGI_FORMAT_R16G16B16A16_UNORM:DXGI_FORMAT_R8G8B8A8_TYPELESS,g.spatialOutput,true,"spatial-output")) {
             g.spatialOutput={};
             return fail(reason,"flat-spatial-texture-create-failed");
         }
-        g.spatialOutW=evalW;g.spatialOutH=evalH;++stats.spatialAllocations;
+        g.spatialOutW=evalW;g.spatialOutH=evalH;g.spatialOutPrecise=f.precise;++stats.spatialAllocations;
     }
     *out=&g.spatialOutput;
     return true;
@@ -1940,7 +1954,7 @@ bool flatMonoResolveSpatialFallback(ID3D11Device* device,ID3D11DeviceContext* co
     if(!initialize(device,context,reason))return false;
     if(hdr && !initializeHdr(device,reason))return false;
     ComPtr<ID3D11Texture2D> color;
-    if(!inputTexture(f.color,f.renderWidth,f.renderHeight,true,color,hdr))return fail(reason,"flat-spatial-input-view-mismatch");
+    if(!inputTexture(f.color,f.renderWidth,f.renderHeight,true,color,hdr,true,f.precise))return fail(reason,"flat-spatial-input-view-mismatch");
     // The spatial recovery runs on the route's evaluation grid, exactly as
     // the resolve it substitutes for (section 72's supersample routes).
     const auto route = flatResolveRoute(f.mode, f.renderWidth, f.renderHeight, f.outputWidth, f.outputHeight);

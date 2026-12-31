@@ -104,8 +104,17 @@ inline FlatResolveRoute flatResolveRoute(FlatMonoResolveMode mode,
     out.name = smaller ? "trained-upscale" : "trained-native";
     return out;
 }
+// The modes that take a 16-bit colour on the copy route (FlatMonoResolveFrame::precise): EDVR's TAA and NVIDIA's two. The other backends keep
+// their 8-bit input: FSR 4's shared textures, XeSS and DittoSR have their formats fixed when their features are made.
+inline bool flatMonoResolvePreciseMode(FlatMonoResolveMode mode) {
+    return mode == FlatMonoResolveMode::Taa || mode == FlatMonoResolveMode::Dlaa || mode == FlatMonoResolveMode::Dlss;
+}
 struct FlatMonoResolveFrame {
     ID3D11ShaderResourceView* color = nullptr;
+    // The copy route's colour is a 16-bit one (fix.smooth_gradients, smooth_gradients.h): an R16G16B16A16_UNORM view in place of the game's 8-bit
+    // picture. The input copy, the backend's output and the finished picture are then 16 bits a channel too, and the caller makes the 8-bit one.
+    // Part of the resources' identity, so a change of it restarts the history. Not for the HDR route; EDVR's TAA, DLAA and DLSS only.
+    bool precise = false;
     ID3D11ShaderResourceView* depth = nullptr;
     uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
     // Optional negotiated evaluation size override (gate 2 step 4): nonzero
@@ -306,6 +315,7 @@ struct FlatMonoResolvePreflight {
     // The HDR route's plan (FlatMonoResolveFrame::hdr): the colour view is H's R11G11B10_FLOAT one, the resources
     // are the route's (fp16 output, an HDR input copy), and the fallback that must be ready is the pixel-shader one.
     bool hdr = false;
+    bool precise = false;   // FlatMonoResolveFrame::precise: the colour view is the 16-bit one, the resources are too
     DXGI_FORMAT colorViewFormat = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT depthViewFormat = DXGI_FORMAT_UNKNOWN;
     bool colorViewIsTexture2D = true, depthViewIsTexture2D = true;
