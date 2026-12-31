@@ -471,6 +471,21 @@ It needs Bloom on in Elite's graphics options, and the menu says so when Bloom
 is off. At 300 and above the brightest stars can show specks.
 [star-glow-2026-10-22.md](star-glow-2026-10-22.md).
 
+### HDR output
+
+On a flat screen in HDR mode, `visual.hdr_output = on` sends the picture out as
+real HDR instead of the ordinary 8-bit picture Windows would stretch over the
+monitor's range. Dark skies and glows come out of the 16-bit picture
+`fix.smooth_gradients` keeps, and suns, engines and lamps are brightened up to
+the monitor's peak: `visual.hdr_highlights` says how far (0 to 1, default 0.5).
+Those highlights are a stretch of the game's finished picture, not the light
+the game worked with. Menus and the HUD stay at Windows' "SDR content
+brightness". The picture is read with the 2.2 curve of an ordinary monitor, so
+dark parts are darker than Windows shows them in HDR mode;
+`visual.hdr_gamma = srgb` keeps Windows' lighter ones. It is `off` by default,
+and needs HDR on in Windows and Elite in Borderless or Windowed. Once on, ED-UP
+presents the game's window until the game closes, also after it is turned off.
+
 ### Cockpit glass
 
 `visual.cockpit_glass = legacy` gives the canopy the look of the older Horizons

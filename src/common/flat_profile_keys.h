@@ -148,6 +148,12 @@ inline bool flatProfileReadsKey(const char* key) {
         std::strcmp(key, "fix.hud_antialiasing") == 0 ||
         // The 16-bit tone picture and the dithered last step (smooth_gradients.h), flat only. Unlisted, getBool answers false here and neither ever runs.
         std::strcmp(key, "fix.smooth_gradients") == 0 ||
+        // The HDR output (hdr_output.h), flat only. Unlisted, getBool answers false here and Elite's window stays SDR.
+        std::strcmp(key, "visual.hdr_output") == 0 ||
+        std::strcmp(key, "visual.hdr_highlights") == 0 ||
+        std::strcmp(key, "visual.hdr_peak_nits") == 0 ||
+        std::strcmp(key, "visual.hdr_white_nits") == 0 ||
+        std::strcmp(key, "visual.hdr_gamma") == 0 ||
         // The journal watcher, for the System Map's GuiFocus (journal_watch.h: journalFlatGuiFocus). Its other accessors answer
         // flat with the no-journal values, so enabling the watcher here changes no other flat behaviour. journal_dir names the
         // Saved Games folder when the default is wrong; unlisted, it reads "off" and the watcher looks in a folder named "off".

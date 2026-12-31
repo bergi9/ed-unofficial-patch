@@ -48,6 +48,9 @@ struct State {
     uint64_t heldFrame = 0;
     // The picture the last output copy read: when several draws of a frame look like a tone pass, its own is the one kept.
     const void* copied = nullptr;
+    // The picture the last dither of this frame read (smoothGradientsPicture).
+    Ptr<ID3D11ShaderResourceView> picture;
+    uint32_t pictureNoise = 0;
     uint64_t lastUse = 0;
     SmoothGradientsCounts window;
     bool firstNoted = false, failureNoted = false;
@@ -70,6 +73,7 @@ void failed(const char* what, HRESULT hr) {
 void releaseImages() {
     g.precise = Image{};
     g.dithered = Image{};
+    g.picture.Reset();
     g.failedWidth = g.failedHeight = 0;
     g.pendingTarget = g.heldTarget = g.copied = nullptr;
     for (auto& t : g.gameTargets) t.Reset();
@@ -333,12 +337,20 @@ ID3D11ShaderResourceView* smoothGradientsDither(ID3D11DeviceContext* ctx, uint64
         return picture;
     }
     ++g.window.dithered;
+    g.picture = picture;
+    g.pictureNoise = static_cast<uint32_t>(frame & 63u);
     return g.dithered.srv.Get();
+}
+
+ID3D11ShaderResourceView* smoothGradientsPicture(uint32_t* noise) {
+    if (noise) *noise = g.pictureNoise;
+    return g.picture.Get();
 }
 
 SmoothGradientsCounts smoothGradientsCounts() { return g.window; }
 
 void smoothGradientsFrame(uint64_t frame) {
+    g.picture.Reset();
     if ((g.precise.texture || g.dithered.texture) && frame > g.lastUse + kIdleFrames) releaseImages();
 }
 

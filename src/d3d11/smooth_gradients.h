@@ -52,6 +52,10 @@ ID3D11ShaderResourceView* smoothGradientsInput(ID3D11DeviceContext* ctx, uint64_
 // The dithered 8-bit picture made from `picture`, at its size. `picture` itself on a failure. The caller owns no reference.
 ID3D11ShaderResourceView* smoothGradientsDither(ID3D11DeviceContext* ctx, uint64_t frame, ID3D11ShaderResourceView* picture);
 
+// This frame's 16-bit picture as it was before the dither, and the noise's frame, for the HDR output (hdr_output.h); null when the frame has none.
+// Until the frame boundary. The caller owns no reference.
+ID3D11ShaderResourceView* smoothGradientsPicture(uint32_t* noise);
+
 struct SmoothGradientsCounts {
     uint64_t toneDraws = 0;    // tone draws issued again in 16 bits
     uint64_t precise = 0;      // copies served from that image

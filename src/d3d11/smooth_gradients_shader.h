@@ -13,17 +13,9 @@
 // of that kind is tied to the first, and the two cancel at whole levels. Alpha is not dithered.
 #pragma once
 
-namespace edvr {
-
-inline constexpr char kSmoothGradientsCsHlsl[] = R"HLSL(
-cbuffer SmoothPass : register(b0) {
-    uint2 size;
-    uint frame;
-    uint dither;
-};
-Texture2D<float4> source : register(t0);
-RWTexture2D<unorm float4> target : register(u0);
-
+// The noise and the rounding, one text for this pass and for the HDR output's (hdr_convert_shader.h), which makes the same 8-bit value again to
+// tell the pixels nothing has drawn on since.
+#define EDVR_SMOOTH_GRADIENTS_NOISE_HLSL R"HLSL(
 float ign(float2 p) {
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
@@ -36,6 +28,26 @@ float level(float value, float2 p, float2 q) {
     return clamp(floor(x + a + t * b + 0.5), 0.0, 255.0) / 255.0;
 }
 
+float3 dithered(float3 c, uint2 at, uint frame) {
+    const float2 p = float2(at) + 5.588238 * float(frame & 63);
+    const float2 q = float2(at) + float2(113.0, 71.0) + 2.083 * float(frame & 63);
+    const float2 green = float2(47.0, 17.0), blue = float2(19.0, 89.0);
+    return float3(level(c.r, p, q), level(c.g, p + green, q + green), level(c.b, p + blue, q + blue));
+}
+)HLSL"
+
+namespace edvr {
+
+inline constexpr char kSmoothGradientsCsHlsl[] = R"HLSL(
+cbuffer SmoothPass : register(b0) {
+    uint2 size;
+    uint frame;
+    uint dither;
+};
+Texture2D<float4> source : register(t0);
+RWTexture2D<unorm float4> target : register(u0);
+
+)HLSL" EDVR_SMOOTH_GRADIENTS_NOISE_HLSL R"HLSL(
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= size.x || id.y >= size.y) return;
@@ -44,10 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         target[id.xy] = c;
         return;
     }
-    const float2 p = float2(id.xy) + 5.588238 * float(frame & 63);
-    const float2 q = float2(id.xy) + float2(113.0, 71.0) + 2.083 * float(frame & 63);
-    const float2 green = float2(47.0, 17.0), blue = float2(19.0, 89.0);
-    target[id.xy] = float4(level(c.r, p, q), level(c.g, p + green, q + green), level(c.b, p + blue, q + blue), c.a);
+    target[id.xy] = float4(dithered(c.rgb, id.xy, frame), c.a);
 }
 )HLSL";
 

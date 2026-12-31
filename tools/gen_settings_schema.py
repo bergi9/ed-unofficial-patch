@@ -88,7 +88,7 @@ THE VISUAL PAGE (2026-10-22 flat, 2026-10-27 VR) is `menu visual`, in both menus
 order, and its Visual tab lists the rows of menu_flat_rows.h's kFlatVisualRows (Intro movie, Star glow), Fix tier, whatever page their token names. VR's menu has a
 Visual page too, built like Native on foot (Fix tier, the ini's own heading blocks, file order) from the rows whose token is `menu visual`: how the world looks, apart
 from the fixes (World scale, Intro movie, Star glow, Intro background picture, Screen curve). A row that does something in only one of the two says so by its token:
-`menu visual` on a row the flat table does not list is VR-only (World scale), and `menu flat_visual` is a flat-tab-only row that VR's page must not show (none today:
+`menu visual` on a row the flat table does not list is VR-only (World scale), and `menu flat_visual` is a flat-tab-only row that VR's page must not show (HDR output and HDR highlights;
 Star glow was one until the headset read it, 2026-10-27). A [visual] row with no token is desktop-only, as a [fix] row is.
 
 THE DESKTOP WINDOW PAGE (2026-10-28; the menu shows it as the Mirror window tab since F173, the page id and the rows' labels unchanged) is `menu desktop_window`, in VR's menu only, right after the Visual page: the [visual] keys that shape Elite's desktop window

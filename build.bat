@@ -876,6 +876,7 @@ python tools\compile_cache.py --prune --keep thunks.obj --keep weapon_ui_getter_
     "src\d3d11\fsr3_engine.cpp" "src\d3d11\dittosr_engine.cpp" ^
     "src\d3d11\sharpen_pass.cpp" ^
     "src\d3d11\flat_sharpen.cpp" "src\d3d11\flat_ui_layer.cpp" "src\d3d11\flat_star_glow.cpp" "src\d3d11\flat_dof_blur.cpp" "src\d3d11\smooth_gradients.cpp" ^
+    "src\d3d11\hdr_convert.cpp" "src\d3d11\hdr_output.cpp" ^
     "src\d3d11\loader_panel.cpp" ^
     "src\d3d11\splash_dim.cpp" ^
     "src\d3d11\billboard_fix.cpp" ^
@@ -1432,6 +1433,22 @@ if not exist "%OBJ%\smooth_gradients_test" mkdir "%OBJ%\smooth_gradients_test"
 if errorlevel 1 ( echo [edup] ERROR: smooth gradients test build failed & exit /b 1 )
 "%BUILD%\smooth_gradients_test.exe" --dry-run || exit /b 1
 "%BUILD%\smooth_gradients_test.exe" --self-test "%ROOT%" || exit /b 1
+exit /b 0
+
+:rig_hdr_output_test
+echo [edup] === hdr_output_test.exe ===
+REM visual.hdr_output on WARP: the scRGB pass over the shipped dither's own 8-bit picture, and the Present wiring by text.
+REM --live (not run here) puts a small window on the screen and takes it with the real swap chain.
+if not exist "%OBJ%\hdr_output_test" mkdir "%OBJ%\hdr_output_test"
+%CC% /nologo /O2 /MT /std:c++17 /EHsc /W4 /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
+    /D_CRT_SECURE_NO_WARNINGS /I"%GEN%" ^
+    /Fo"%OBJ%\hdr_output_test\\" /Fe"%BUILD%\hdr_output_test.exe" ^
+    "tools\hdr_output_test\hdr_output_test.cpp" "src\d3d11\hdr_convert.cpp" "src\d3d11\hdr_output.cpp" "src\d3d11\smooth_gradients.cpp" ^
+    "src\common\config.cpp" "src\common\log.cpp" "src\common\guard.cpp" ^
+    /link /INCREMENTAL:NO kernel32.lib user32.lib dxgi.lib d3dcompiler.lib
+if errorlevel 1 ( echo [edup] ERROR: hdr output test build failed & exit /b 1 )
+"%BUILD%\hdr_output_test.exe" --dry-run || exit /b 1
+"%BUILD%\hdr_output_test.exe" --self-test "%ROOT%" || exit /b 1
 exit /b 0
 
 :rig_flat_sharpen_test

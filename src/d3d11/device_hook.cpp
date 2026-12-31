@@ -119,6 +119,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 #include "vscreen_res.h"
 #include "celestial_motion.h"
 #include "desktop_vsync.h"  // in VR Elite's Present goes out with sync interval 0: the headset paces the frame, not the monitor
+#include "hdr_output.h"     // visual.hdr_output: the flat profile's picture as scRGB, through a swap chain of ED-UP's on Elite's window
 #include "xess_fg.h"        // XeSS Frame Generation: the flat swap chain bridged to a D3D12 proxy on Elite's window
 
 namespace edvr {
@@ -1972,7 +1973,10 @@ HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain* self, UINT syncInterval,
     if (flatProfileNow && !xessFgOwns(self)) xessFgDebugViewUnbridged();   // advanced.xess_fg_debug_view: with no bridge, the log says once why the debug view does nothing
     const int64_t presentT0 = qpcNow();
     // A bridged swap chain (xess_fg.h) lives on a hidden window and is never presented: its frame goes to the XeSS-FG proxy.
+    // With visual.hdr_output on, a swap chain of ED-UP's on Elite's own window takes the frame instead (hdr_output.h).
+    HRESULT hdrResult = S_OK;
     const HRESULT hr = xessFgOwns(self) ? xessFgPresent(self, presentSync, flags)
+                                        : hdrOutputPresent(self, dev, flatProfileNow, presentSync, flags, &hdrResult) ? hdrResult
                                         : g_state->realPresent(self, presentSync, flags);
     const int64_t presentT1 = qpcNow();
     // The stall sampler's heartbeat (stall_watch.h): the render thread has just presented. A relaxed store and a
