@@ -713,10 +713,11 @@ uint refusalClassAt(float2 rasterUv) {
 // not the colours themselves: a glow that flares up or dies down runs through a wide range of them, and the dark lines the model draws in it were
 // inside that range. Until a cycle is known a surface at rest is left to the model, unless it is as far as only a planet is: that has no edges that
 // thin.
-float trailLuma(float3 c) { return dot(c,float3(.25,.5,.25)); }
+// How far apart two colours are: by the channel that differs most. Brightness would let a line in a blue or a red glow through, which count a quarter.
+float trailSize(float3 c) { return max(abs(c.r),max(abs(c.g),abs(c.b))); }
 // Farther than 20 km, as SceneDepth holds it (reversed-Z, near plane 0.025 m).
 static const float kTrailFarDepth=.025/20000;
-// The plane through the 3x3 samples around a texel: their mean, its slopes a texel, and the furthest a sample's brightness stands off it, up or down.
+// The plane through the 3x3 samples around a texel: their mean, its slopes a texel, and the furthest a channel of a sample stands off it, up or down.
 // The two count alike, since a line at the side of the samples shows as a slope and a third of its height the other way.
 struct TrailPlane { float3 mean,right,down; float detail; };
 TrailPlane trailPlane(float3 v[9]) {
@@ -725,14 +726,14 @@ TrailPlane trailPlane(float3 v[9]) {
     p.right=(v[2]+v[5]+v[8]-v[0]-v[3]-v[6])/6;
     p.down=(v[6]+v[7]+v[8]-v[0]-v[1]-v[2])/6;
     p.detail=0;
-    [unroll]for(int i=0;i<9;++i)p.detail=max(p.detail,abs(trailLuma(v[i]-p.mean-p.right*(i%3-1)-p.down*(i/3-1))));
+    [unroll]for(int i=0;i<9;++i)p.detail=max(p.detail,trailSize(v[i]-p.mean-p.right*(i%3-1)-p.down*(i/3-1)));
     return p;
 }
 // How much of that detail a still picture may stand off the plane by: a line's height is three times the least it shows, and a cycle's samples need
 // not hit its middle.
 static const float kTrailDetailRoom=4;
-// Detail below this is none: the game draws its glows from small 8-bit textures, whose steps, several texels apart on the screen, stand off the plane by
-// half a level or so, and four times that would leave the model's lines in. One 8-bit level on the copy route, as a part of the radiance on the HDR one.
+// Detail below this is none: the steps of an 8-bit input stand off the plane by half a level or so, and four times that would leave the model's lines
+// in. One 8-bit level on the copy route, as a part of the radiance on the HDR one.
 static const float kTrailStep=1.0/255,kTrailStepHdr=.02;
 // resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
 float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
@@ -765,12 +766,13 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
         const float2 at=rasterUv*float2(size.xy)-.5-float2(centre);
         const float3 here=clamp(p.mean+p.right*at.x+p.down*at.y,low,high);
         const float2 spans=TrailMemory.Load(int3(clamp(centre,0,hi),0)).xy;
-        // Half a step is no line anybody sees.
-        const float step=route.x!=0?kTrailStepHdr*trailLuma(here):kTrailStep;
-        const float room=kTrailDetailRoom*max(max(spans.x,spans.y)-step,0)+.5*step;
-        const float whole=trailLuma(resolved-here);
-        // Towards this frame's own colour, as far as brings the brightness back into the room.
-        if(abs(whole)>room)resolved=lerp(resolved,here,1-room/abs(whole));
+        // Half a step where the picture has steps. Where it is smooth there are none to allow for, and on a black sky half a step shows.
+        const float step=route.x!=0?kTrailStepHdr*trailSize(here):kTrailStep;
+        const float seen=max(spans.x,spans.y);
+        const float room=kTrailDetailRoom*max(seen-step,0)+min(seen,.5*step)+step/16;
+        const float whole=trailSize(resolved-here);
+        // Towards this frame's own colour, as far as brings every channel back into the room.
+        if(whole>room)resolved=lerp(resolved,here,1-room/whole);
     }
     return resolved;
 }

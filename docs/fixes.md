@@ -210,10 +210,15 @@ standing on a still sky and over a planet. Comparing the picture with the
 brightest and darkest of the last frames looked better, but a hard boost left
 dark upright lines in its glow: a glow that flares up is dark and bright within
 those frames, so the lines were inside that range. Comparing it with the slope
-and the detail instead made them fainter but left some, for two likely reasons:
-it did so only where nothing moved, and it took the steps of the game's own glow
-textures for detail. Following the movement and ignoring steps below one 8-bit
-level came after those flights and has not been flown.
+and the detail instead, where nothing moved and then everywhere, left a faint
+grid after a blue or a red glow on a black sky. Pixel captures of that flight
+show why: it compared brightness, of which blue and red are a quarter each, and
+in two of them 6% of the smooth sky had blue lines over half an 8-bit level, and
+0.3% red ones. Comparing each colour channel, and more strictly where the
+picture is smooth, was flown later that day. Three captures of that flight, with
+the view at rest, show no grid: in the one where DLSS drew the clearest, in a
+red glow, red lines fell from 2.3% of the smooth sky to 0.002%, and in all three
+about 0.1% had blue ones. A moving view has not been captured with it.
 
 ### Weapons fire and faces
 

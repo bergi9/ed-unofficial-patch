@@ -10,7 +10,7 @@
 //   5  what nothing in the last frames accounts for goes from a still sky and a surface at rest, and comes back after a reset; a line and a
 //      star the frames show in one phase of the cycle alone stay in every phase
 //   6  a dark line in a glow that has just flared up goes from a still sky and a surface at rest, and so does one fainter than the glow's own slope
-//   7  so does one over a glow with coarse steps of its own; a leftover goes while the view turns as well, and a line the frames showed stays with
+//   7  so does one over a glow with coarse steps of its own, and one in a single channel; a leftover goes while the view turns as well, and a line the frames showed stays with
 //      the surface it is on
 //   8  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
 #include <cmath>
@@ -44,6 +44,7 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     auto depthView = view(device, depthTexture.Get());
 
     float lineShown = kLine;
+    bool lineRed = false;   // the line is in the red channel alone, which is the one read back
     // The backend's picture at the size of its output: the sky, a trail over the left half, a line and a star in the right.
     const auto picture = [&](UINT size, float sky, float trail) {
         std::vector<uint16_t> px(size_t(size) * size * 4, clearTrailsHalf(1));
@@ -51,7 +52,7 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
             for (UINT x = 0; x < size; ++x)
                 for (int c = 0; c < 3; ++c) {
                     const bool star = x == size * 13 / 16 && y == size / 2;
-                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : x == size * 5 / 8 ? lineShown : sky);
+                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : x == size * 5 / 8 && !(lineRed && c) ? lineShown : sky);
                 }
         return texture(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, px.data(), size * 8);
     };
@@ -245,6 +246,14 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         const Seen steps = run(FlatMonoResolveMode::Dlss, 2 * w, true, .25f, .25f, nullptr);
         say(solid ? "a stepped glow on a surface at rest" : "a stepped glow in a still sky", steps);
         check(steps.ok && std::fabs(steps.line - .25f) < .8f / 255, "clear trails: a faint line over a glow with steps of its own is taken out");
+        // One channel, a level and a half, where the frames are smooth: what is left of a red glow over a black sky.
+        each = [&](int) { fill(kSky, 0); };
+        lineShown = kSky + 1.5f / 255;
+        lineRed = true;
+        const Seen red = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kSky, nullptr);
+        lineRed = false;
+        say(solid ? "a red line on a surface at rest" : "a red line in a still sky", red);
+        check(red.ok && std::fabs(red.line - kSky) < .2f / 255, "clear trails: a faint line in one channel alone is taken out where the picture is smooth");
     }
     lineShown = kLine;
     const auto column = [&](int at) {
