@@ -199,14 +199,18 @@ the current frame after each step, as TAA does inside its own, and takes back
 what is only left over. Small stars are left to DLSS. Where nothing moves on the
 screen, one frame is not enough to go by: a station's railings seen from the pad
 can be thinner than the gaps between a frame's samples, and would flicker. There
-the picture is compared with what the last 8 to 16 frames showed instead, so a
-real line stays and a leftover goes within that time. It is `on` by default, on
-a flat screen only, with DLSS and DLAA.
+the picture is held to the smooth slope of the colours around each pixel, except
+as far as the last 8 to 16 frames had fine detail there, so a real line stays
+and a leftover goes within that time. It is `on` by default, on a flat screen
+only, with DLSS and DLAA.
 
 Flown on 2027-01-01. The trails were no longer visible, but some still lines
 flickered. Leaving everything at rest to DLSS for that reason left faint grids
-standing on a still sky and over a planet. The comparison with the last frames
-came after those flights and has not been flown.
+standing on a still sky and over a planet. Comparing the picture with the
+brightest and darkest of the last frames looked better, but a hard boost left
+dark upright lines in its glow: a glow that flares up is dark and bright within
+those frames, so the lines were inside that range. Comparing it with the slope
+and the detail instead came after those flights and has not been flown.
 
 ### Weapons fire and faces
 

@@ -9,7 +9,8 @@
 //      until the memory holds a jitter cycle; a surface as far as a planet loses the trail at once
 //   5  what nothing in the last frames accounts for goes from a still sky and a surface at rest, and comes back after a reset; a line and a
 //      star the frames show in one phase of the cycle alone stay in every phase
-//   6  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
+//   6  a dark line in a glow that has just flared up goes from a still sky and a surface at rest, and so does one fainter than the glow's own slope
+//   7  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -40,6 +41,7 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     auto depthTexture = texture(device, w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, z.data(), w * 4);
     auto depthView = view(device, depthTexture.Get());
 
+    float lineShown = kLine;
     // The backend's picture at the size of its output: the sky, a trail over the left half, a line and a star in the right.
     const auto picture = [&](UINT size, float sky, float trail) {
         std::vector<uint16_t> px(size_t(size) * size * 4, clearTrailsHalf(1));
@@ -47,7 +49,7 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
             for (UINT x = 0; x < size; ++x)
                 for (int c = 0; c < 3; ++c) {
                     const bool star = x == size * 13 / 16 && y == size / 2;
-                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : x == size * 5 / 8 ? kLine : sky);
+                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : x == size * 5 / 8 ? lineShown : sky);
                 }
         return texture(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, px.data(), size * 8);
     };
@@ -201,11 +203,36 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         check(kept, "clear trails: a line and a star one phase of the cycle shows stay in every phase");
     }
     check(edvr::flatMonoResolveTestTrailMemory(), "clear trails: the memory is there while trails are cleared");
-    shown(false, 0);
+
+    // 6. Ten times the sky's brightness within the running cycle; then a slope of .02 a texel, over which the picture is what it is at the line.
+    constexpr float kFlare = .625f;
+    const auto fill = [&](float value, float slope) {
+        const float row = h * .25f + .25f + f.jitterY;   // where the output pixel the line is read at samples the frame
+        for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x)
+                for (int c = 0; c < 3; ++c) flat[(size_t(y) * w + x) * 4 + c] = uint16_t(std::fmin(std::fmax(value + slope * (y + .5f - row), 0.f), 1.f) * 65535 + .5f);
+        context->UpdateSubresource(flatTexture.Get(), 0, nullptr, flat.data(), w * 8, 0);
+    };
+    for (const bool solid : {false, true}) {
+        world(solid, false);
+        const int cycle = int(f.jitterCycle);
+        frames = 3 * cycle + 2;
+        each = [&](int i) { fill(i < frames - 3 ? kSky : kFlare, 0); };
+        lineShown = kFlare - .03f;
+        const Seen flare = run(FlatMonoResolveMode::Dlss, 2 * w, true, kFlare, kFlare, nullptr);
+        say(solid ? "a flare on a surface at rest" : "a flare in a still sky", flare);
+        check(flare.ok && near_(flare.line, kFlare) && near_(flare.sky, kFlare), "clear trails: a dark line in a glow that has just flared up is taken out");
+        each = [&](int) { fill(.25f, .02f); };
+        lineShown = .235f;
+        const Seen slope = run(FlatMonoResolveMode::Dlss, 2 * w, true, .25f, .25f, nullptr);
+        say(solid ? "a slope on a surface at rest" : "a slope in a still sky", slope);
+        check(slope.ok && near_(slope.line, .25f) && near_(slope.sky, .25f), "clear trails: a line fainter than the glow's own slope is taken out");
+    }
+    lineShown = kLine;
     each = nullptr;
     frames = 2;
 
-    // 6
+    // 7
     auto hdrTexture = texture(device, w, h, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, radiance.data(), w * 4);
     auto hdrView = view(device, hdrTexture.Get());
     f.color = hdrView.Get();

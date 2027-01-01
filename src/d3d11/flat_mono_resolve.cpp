@@ -800,8 +800,8 @@ bool ensureTrailMemory(uint32_t width,uint32_t height) {
         return false;
     if(g.trailMemory[0].uav && g.trailMemory[1].uav)return true;
     g.trailSpan=0;
-    if(image(g.device.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,g.trailMemory[0],true,"trail-memory0") &&
-       image(g.device.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,g.trailMemory[1],true,"trail-memory1"))return true;
+    if(image(g.device.Get(),width,height,DXGI_FORMAT_R16G16_FLOAT,g.trailMemory[0],true,"trail-memory0") &&
+       image(g.device.Get(),width,height,DXGI_FORMAT_R16G16_FLOAT,g.trailMemory[1],true,"trail-memory1"))return true;
     g.trailMemory[0]={};g.trailMemory[1]={};
     return false;
 }
