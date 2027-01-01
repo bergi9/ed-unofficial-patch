@@ -190,6 +190,16 @@ DittoSR only where the game renders at the display's size or above; it stands
 aside while XeSS Frame Generation runs. It does not make the picture an HDR
 one: brightness and colours stay the game's.
 
+### Trails behind engine glows with DLSS
+
+The game gives an engine's glow, its exhaust plume and other lights no motion
+of their own, so DLSS moves them with the sky behind them and a faint trail
+stays where the light was. `fix.dlss_clear_trails` compares DLSS's picture with
+the current frame after each step, as TAA does inside its own, and takes back
+what is only left over. Small stars and fine lines are left to DLSS, so they do
+not start to flicker. It is `on` by default, on a flat screen only, with DLSS
+and DLAA. Not yet flown.
+
 ### Weapons fire and faces
 
 Lasers, tracers and other weapons fire are drawn into a layer of their own and

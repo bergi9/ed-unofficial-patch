@@ -6626,6 +6626,8 @@ void flatOffscreenRecord(State& s, const FlatRuntimeDraw& d, const FlatPairFacts
 // fix.smooth_gradients, for this frame: XeSS Frame Generation makes its frames from the picture the copy reads, and noise is not to be moved
 // with it, so the fix stands aside while that runs.
 bool smoothGradientsWanted() { return smoothGradientsOn() && !xessFgWanted(); }
+// fix.dlss_clear_trails, for this frame. The resolver ignores it outside DLSS and DLAA.
+bool dlssClearTrailsOn() { return Config::get().getBool("fix.dlss_clear_trails", true); }
 // The 16-bit picture for the output copy's source, `color`: the tone draw's second issue while that draw is the picture's only writer this
 // frame, else the 8-bit picture itself in 16 bits (smooth_gradients.h, THE IDENTITY).
 ID3D11ShaderResourceView* preciseCopyColor(const State& s, ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* game, const void* color) {
@@ -8397,6 +8399,7 @@ FlatRuntimeDrawScope::FlatRuntimeDrawScope(ID3D11DeviceContext* context, uint32_
     fetchCelestialRecords(ctx, f);   // planet patch motion: this frame's records for the resolve's t18
     concoursePaneBakeFrame(ctx, original, f.depth, f.camera, f.renderWidth, f.renderHeight);   // TEMPORARY (docs\concourse-cull-2026-11-05.md): one relaxed load when no bake runs
     f.keepOffscreenMotion = s.engine == FlatMonoResolveMode::Xess && xessFgWanted();   // frame generation's edge strip (xess_fg.h)
+    f.clearTrails = dlssClearTrailsOn();
     if (!flatMonoResolve(s.device.Get(), ctx, f, &outputView, &s.reason)) {
         const char* temporalReason=s.reason;
         const char* fallbackReason=nullptr;
@@ -8766,6 +8769,7 @@ void FlatRuntimeDrawScope::treatHdr(const FlatMonoFrame& selected, uint32_t srvS
     fetchCelestialRecords(ctx, f);   // planet patch motion: this frame's records for the resolve's t18
     concoursePaneBakeFrame(ctx, f.color, f.depth, f.camera, f.renderWidth, f.renderHeight);   // TEMPORARY (docs\concourse-cull-2026-11-05.md): one relaxed load when no bake runs
     f.keepOffscreenMotion = s.engine == FlatMonoResolveMode::Xess && xessFgWanted();   // frame generation's edge strip (xess_fg.h)
+    f.clearTrails = dlssClearTrailsOn();
     if (!flatMonoResolve(s.device.Get(), ctx, f, &outputView, &s.reason)) {
         const char* temporalReason = s.reason;
         // The backend (or the route's own guard) refused before H was written. Recover the jitter into H, or decline.

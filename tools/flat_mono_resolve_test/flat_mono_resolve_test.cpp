@@ -49,6 +49,8 @@ std::vector<std::string> crumbLines;
 std::vector<std::string> isolationLines;
 // Set by flat_context_isolation_gpu_tests.h: what the stub backend leaves bound, after its own ClearState. Null dirties nothing.
 void (*backendDirtyHook)(ID3D11DeviceContext*)=nullptr;
+// Set by flat_clear_trails_gpu_tests.h: what the stub backend copies into its output in place of green. Null keeps the green.
+ID3D11Texture2D* backendPicture=nullptr;
 float expectedJx=0,expectedJy=0;
 float expectedNear=.025f;
 float observedMotion=0,observedMotionY=0,observedDepth=0;unsigned observedReject=0;
@@ -112,6 +114,7 @@ const ShardUnit kUnits[]={
     {"originOpticalGpuTests",5},
     {"flatDofBlurGpuTests",1},
     {"preciseColorGpuTests",1},
+    {"clearTrailsGpuTests",1},
     {"flatCelestialGpuTests",5},
     {"offscreenMotionGpuTests",3},
 };
@@ -176,6 +179,7 @@ bool backend(ID3D11DeviceContext* c,ID3D11Texture2D* depth,ID3D11Texture2D* mv,I
     c->ClearState(); // Both successful and refused backends may clobber all stages.
     if(backendDirtyHook)backendDirtyHook(c);   // ...and the isolation tests make it clobber every stage and slot
     if(backendFail){if(reason)*reason="injected-backend-refusal";return false;}
+    if(backendPicture){c->CopyResource(out,backendPicture);return true;}
     ComPtr<ID3D11Device> d;c->GetDevice(d.GetAddressOf());ComPtr<ID3D11UnorderedAccessView> uav;
     if(FAILED(d->CreateUnorderedAccessView(out,nullptr,uav.GetAddressOf())))return false;
     const float green[4]={0,1,0,1};c->ClearUnorderedAccessViewFloat(uav.Get(),green);
@@ -363,6 +367,7 @@ bool dittoEvaluate(ID3D11DeviceContext* c,unsigned slot,const char*,const DittoF
 #include "flat_celestial_gpu_tests.h"   // planet patch motion in the prep: the tangents, and the shipped prep with a planet record bound and not (2026-10-15)
 #include "flat_origin_ambiguity_gpu_tests.h"
 #include "flat_origin_optical_gpu_tests.h"
+#include "flat_clear_trails_gpu_tests.h"     // what the finish takes back from DLSS's picture (fix.dlss_clear_trails)
 #include "flat_precise_color_gpu_tests.h"   // the copy route with a 16-bit colour (fix.smooth_gradients)
 #include "flat_dof_blur_gpu_tests.h"   // the depth-of-field blur's average: the production shader over a jitter cycle of frames
 int main(int argc,char** argv) {
@@ -445,6 +450,7 @@ int main(int argc,char** argv) {
         if(shardRuns("vehicleFrameGpuTests"))timedSuite("vehicleFrameGpuTests",[&]{return vehicleFrameGpuTests(device.Get(),context.Get());});
         if(shardRuns("staleRecordGpuTests"))timedSuite("staleRecordGpuTests",[&]{return staleRecordGpuTests(device.Get(),context.Get());});
         if(shardRuns("originOpticalGpuTests"))timedSuite("originOpticalGpuTests",[&]{return originOpticalGpuTests(device.Get(),context.Get());});
+        if(shardRuns("clearTrailsGpuTests"))timedSuite("clearTrailsGpuTests",[&]{return clearTrailsGpuTests(device.Get(),context.Get());});
         if(shardRuns("preciseColorGpuTests"))timedSuite("preciseColorGpuTests",[&]{return preciseColorGpuTests(device.Get(),context.Get());});
         if(shardRuns("flatDofBlurGpuTests"))timedSuite("flatDofBlurGpuTests",[&]{return flatDofBlurGpuTests(device.Get(),context.Get());});
         // EDVR's own TAA's history depth check (section 104): the best of four texels, shared with the check above. A jittered silhouette keeps its

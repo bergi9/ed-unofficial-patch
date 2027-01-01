@@ -34,6 +34,8 @@ struct FlatPageRow {
 inline constexpr FlatPageRow kFlatPageRows[] = {
     {"fix", "temporal_aa",       FlatRowRead::RequestedMode},
     {"fix", "temporal_aa_model", FlatRowRead::Allowlist},
+    // Clear DLSS trails (2027-01-01): flat only (`menu flat_performance`), on the page only with DLSS or DLAA, as the preset is.
+    {"fix", "dlss_clear_trails", FlatRowRead::Allowlist},
     // DittoSR's picture controls, under the DLSS preset and dimmed unless Anti-aliasing is DittoSR (menu.cpp). `menu performance`, so VR's page has them too.
     {"fix", "dittosr_sharpness", FlatRowRead::Allowlist},
     {"fix", "dittosr_frame_weight", FlatRowRead::Allowlist},
@@ -188,7 +190,8 @@ inline bool aaModeIs(const char* mode, const char* name) {
 inline bool aaDependentRowHidden(const char* key, const char* aaMode, bool fgOn) {
     if (!key) return false;
     if (!aaMode) aaMode = "";
-    if (std::strcmp(key, "temporal_aa_model") == 0) return !aaModeIs(aaMode, "dlss") && !aaModeIs(aaMode, "dlaa");
+    if (std::strcmp(key, "temporal_aa_model") == 0 || std::strcmp(key, "dlss_clear_trails") == 0)
+        return !aaModeIs(aaMode, "dlss") && !aaModeIs(aaMode, "dlaa");
     if (std::strcmp(key, "dittosr_sharpness") == 0 || std::strcmp(key, "dittosr_frame_weight") == 0 ||
         std::strcmp(key, "dittosr_anti_shimmer") == 0 || std::strcmp(key, "dittosr_sharpen") == 0)
         return !aaModeIs(aaMode, "dittosr");

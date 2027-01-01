@@ -22,7 +22,8 @@ cbuffer Mono : register(b0) {
                  // t18 and the celestial tangents below are set (celestialBefore; the VR world route never sets it). Bit 4 (value 16): a stale slot's pixel
                  // asks the record under it first (staleRecordBefore; flat only). Bit 5 (value 32): the vehicle frame is set (flat, in a vehicle, with the
                  // steady-detail depth check): the player vehicle's cockpit rig root, its pose this frame and last and its sphere, below; a near pixel inside the
-                 // sphere with no motion of its own rides it (vehicleBefore). Zero leaves the old shader path unchanged.
+                 // sphere with no motion of its own rides it (vehicleBefore). Bit 8 (value 256): the finish clears the trails NVIDIA's model leaves
+                 // (trailCleared; flat DLSS and DLAA only). Zero leaves the old shader path unchanged.
     float4 foregroundDepth; // SDK common-near/world-near scale, only read with debug.w bit 1
     float4 celestialTanNow; float4 celestialTanPrev; // the planet records' tangents (l, r, b, t) now and last frame: only read with debug.w bit 3
     float4 vehiclePosNow; float4 vehiclePosPrev; // the vehicle's cockpit rig root position (xyz, world, as the pool holds it) at this frame's emit and last frame's
@@ -696,6 +697,31 @@ uint refusalClassAt(float2 rasterUv) {
     }
     return best!=0?best:ClassMap.Load(int3(clamp(int2(floor(rasterUv*float2(size.xy))),0,hi),0));
 }
+// fix.dlss_clear_trails. NVIDIA's model moves its history by the motion it is given, and a glow that writes no depth (an engine's, a sun's) has the
+// motion of whatever is behind it, so the glow stays behind as a trail. EDVR's TAA has none because it holds its history to the range of the
+// current colours. Doing that to the model's picture makes small stars flicker with the jitter, so the pull towards that range goes only as far as
+// the model's picture and the current one differ AROUND the pixel: four samples a render pixel and a half out on each axis. A trail covers them, a
+// star or a fine line does not. resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
+float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
+    const int2 hi=int2(size.xy)-1,centre=int2(rasterUv*float2(size.xy));
+    float3 low=3.402823e38,high=0;
+    [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x) {
+        const float3 v=Color.Load(int3(clamp(centre+int2(x,y),0,hi),0)).rgb;
+        low=min(low,v);high=max(high,v);
+    }
+    const float3 pull=clamp(resolved,low,high)-resolved;
+    // A quarter of an 8-bit level on the copy route is not worth four more samples. The HDR route's radiance has no such scale.
+    [branch]if(any(abs(pull)>(route.x!=0?0:.25/255))) {
+        float3 around=0;
+        [unroll]for(int i=0;i<4;++i) {
+            const float2 at=float2((i&1)!=0?1.5:-1.5,(i&2)!=0?1.5:-1.5)/float2(size.xy);
+            around+=History.SampleLevel(LinearClamp,uv+at,0).rgb-Color.SampleLevel(LinearClamp,rasterUv+at,0).rgb;
+        }
+        around*=.25;
+        resolved+=clamp(pull,-max(around,0),max(-around,0));
+    }
+    return resolved;
+}
 // Modern DLSS presets ignore NGX's bias-current-colour mask. Explicitly rejected
 // pixels must display current colour even when the backend declines that hint.
 // The copy route's finish (render below the output with an SDK backend); it paints the refusal view as well when debug.y says so.
@@ -707,7 +733,10 @@ void finish(uint3 id:SV_DispatchThreadID) {
     const bool refused=any(Rejection.GatherRed(LinearClamp,rasterUv)>0);
     float4 c;
     if(refused)c=Color.SampleLevel(LinearClamp,rasterUv,0);
-    else c=History.Load(int3(id.xy,0));
+    else {
+        c=History.Load(int3(id.xy,0));
+        if((debug.w&256u)!=0)c.rgb=trailCleared(c.rgb,uv,rasterUv);
+    }
     if(debug.y!=0)c.rgb=refusalPaint(c.rgb,refusalClassAt(rasterUv));
     OutColor[id.xy]=c;
 }
@@ -743,6 +772,7 @@ float4 finishHdr(float4 pos:SV_Position):SV_Target {
         refused=any(Rejection.GatherRed(LinearClamp,rasterUv)>0);
         if(refused)c=Color.SampleLevel(LinearClamp,rasterUv,0).rgb;
         else c=History.Load(int3(p,0)).rgb;
+        if(!refused && (debug.w&256u)!=0)c=trailCleared(c,uv,rasterUv);
     }
     if(debug.z!=0) {
         // Protected late overlays (a weapon's glow, a sight's lens and glow quads: draws the game made into H after the world). In an

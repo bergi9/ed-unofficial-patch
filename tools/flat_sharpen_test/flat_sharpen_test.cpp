@@ -484,16 +484,16 @@ void panelTable(const std::string& root, const std::string& gen) {
               std::strcmp(kFlatTabNames[kFlatTabCount - 1], "Debug") == 0,
           "the flat panel has exactly three tabs: Performance, Visual, then Debug last");
     {
-        const char* const order[][2] = {{"fix", "temporal_aa"}, {"fix", "temporal_aa_model"},
+        const char* const order[][2] = {{"fix", "temporal_aa"}, {"fix", "temporal_aa_model"}, {"fix", "dlss_clear_trails"},
                                         {"fix", "dittosr_sharpness"}, {"fix", "dittosr_frame_weight"}, {"fix", "dittosr_anti_shimmer"}, {"fix", "dittosr_sharpen"},
                                         {"fix", "xess_frame_generation"}, {"fix", "xess_generated_frames"},
                                         {"fix", "render_sharpness"}, {"fix", "ui_quality"},
                                         {"fix", "hud_antialiasing"}, {"fix", "smooth_gradients"}, {"fix", "optimized_stations"}, {"fix", "station_window_distance"}, {"fix", "skip_rooms_behind_doors"},
                                         {"menu", "monitor_panel_view"}, {"menu", "fps_overlay_lock"}};
-        bool same = kFlatPageRowCount == 17;
-        for (size_t i = 0; same && i < 17; ++i)
+        bool same = kFlatPageRowCount == 18;
+        for (size_t i = 0; same && i < 18; ++i)
             same = std::strcmp(kFlatPageRows[i].section, order[i][0]) == 0 && std::strcmp(kFlatPageRows[i].key, order[i][1]) == 0;
-        check(same, "the Performance tab has the flat page's seventeen rows in their order (DittoSR's four rows under the DLSS preset, the two XeSS Frame Generation rows under those, HUD Anti-Aliasing directly under UI quality, Smooth gradients under that, "
+        check(same, "the Performance tab has the flat page's eighteen rows in their order (Clear DLSS trails under the DLSS preset, DittoSR's four rows under that, the two XeSS Frame Generation rows under those, HUD Anti-Aliasing directly under UI quality, Smooth gradients under that, "
                     "Window 3D distance directly under Optimized stations, Skip closed rooms under that)");
     }
     // The XeSS Frame Generation rows (2026-11-12): read through the gate. The page omits them until Anti-aliasing is XeSS, and omits the frames row until
@@ -519,6 +519,11 @@ void panelTable(const std::string& root, const std::string& gen) {
               aaDependentRowHidden("temporal_aa_model", "fsr4", false) && aaDependentRowHidden("temporal_aa_model", "dittosr", false) &&
               aaDependentRowHidden("temporal_aa_model", "xess", false),
           "the DLSS preset is on the page only while Anti-aliasing is DLSS or DLAA");
+    check(!aaDependentRowHidden("dlss_clear_trails", "dlss", false) && !aaDependentRowHidden("dlss_clear_trails", "DLAA", false) &&
+              aaDependentRowHidden("dlss_clear_trails", "on", false) && aaDependentRowHidden("dlss_clear_trails", "off", false) &&
+              aaDependentRowHidden("dlss_clear_trails", "fsr4", false) && aaDependentRowHidden("dlss_clear_trails", "xess", false),
+          "Clear DLSS trails is on the page only while Anti-aliasing is DLSS or DLAA");
+    check(flatProfileReadsKey("fix.dlss_clear_trails"), "the flat gate reads fix.dlss_clear_trails (unlisted, the row could never turn it on)");
     check(!aaDependentRowHidden("dittosr_sharpness", "dittosr", false) && !aaDependentRowHidden("dittosr_frame_weight", "DittoSR", false) &&
               !aaDependentRowHidden("dittosr_anti_shimmer", "dittosr", false) && !aaDependentRowHidden("dittosr_sharpen", "dittosr", false) &&
               aaDependentRowHidden("dittosr_sharpness", "dlss", false) && aaDependentRowHidden("dittosr_sharpen", "off", false),

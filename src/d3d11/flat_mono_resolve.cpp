@@ -1553,6 +1553,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     if(f.keepOffscreenMotion)constants.debug[3]|=64u;   // the shader's offscreenOnly pixels keep their motion (frame generation)
     // A stale slot's offscreenOnly pixel too, only where a cockpit surface is ruled out: the vehicle frame excludes its volume, or the player is on foot.
     if(f.keepOffscreenMotion && (vehicleNow || f.onFootKnown))constants.debug[3]|=128u;
+    if(f.clearTrails && (f.mode==FlatMonoResolveMode::Dlss || f.mode==FlatMonoResolveMode::Dlaa))constants.debug[3]|=256u;
     if(vehicleNow) {
         constants.debug[3]|=32u;
         for(int i=0;i<3;++i){constants.vehiclePosNow[i]=f.vehiclePosition[0][i];constants.vehiclePosPrev[i]=f.vehiclePosition[1][i];}

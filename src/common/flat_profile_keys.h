@@ -42,6 +42,8 @@ inline bool flatProfileReadsKey(const char* key) {
         std::strcmp(key, "menu.monitor_panel_view") == 0 ||
         std::strcmp(key, "menu.fps_overlay_lock") == 0 ||
         std::strcmp(key, "fix.temporal_aa_model") == 0 ||
+        // The trail check after DLSS and DLAA (flat_mono_shader_source.h, trailCleared), flat only. Unlisted, getBool answers false here.
+        std::strcmp(key, "fix.dlss_clear_trails") == 0 ||
         // DittoSR's picture controls (dittosr_engine.cpp). Performance-page rows, dimmed until Anti-aliasing is DittoSR.
         std::strcmp(key, "fix.dittosr_sharpness") == 0 ||
         std::strcmp(key, "fix.dittosr_frame_weight") == 0 ||

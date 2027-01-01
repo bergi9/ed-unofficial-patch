@@ -255,6 +255,10 @@ struct FlatMonoResolveFrame {
     // it would from an engine. Frame generation has no rejection input and reads 0 as "not moving", which misplaces the strip a turn brings into
     // view. Only the flat runtime sets it, under XeSS-SR while the bridge generates; false (the default) leaves every pixel as before.
     bool keepOffscreenMotion = false;
+    // fix.dlss_clear_trails: the finish holds DLSS's and DLAA's picture to this frame's where the two differ around the pixel as well as at it
+    // (trailCleared, flat_mono_shader_source.h), so a glow with no motion of its own leaves no trail. Ignored for every other mode. Only the
+    // flat runtime sets it; false (the default) leaves every pixel as before.
+    bool clearTrails = false;
     // The journal says the player is on foot (journalFlatOnFoot: known and on foot). With keepOffscreenMotion, a stale slot's pixel keeps its
     // off-screen camera motion only when the vehicle frame is in play or this is true: in a vehicle with no vehicle frame, a stale cockpit
     // surface cannot be told from the world, so it keeps motion 0. Set by the flat runtime with the vehicle frame (fillVehicleFrame).
