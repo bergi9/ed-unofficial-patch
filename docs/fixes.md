@@ -198,7 +198,7 @@ stays where the light was. `fix.dlss_clear_trails` compares DLSS's picture with
 the current frame after each step, as TAA does inside its own, and takes back
 what is only left over. Small stars and fine lines are left to DLSS, so they do
 not start to flicker. It is `on` by default, on a flat screen only, with DLSS
-and DLAA. Not yet flown.
+and DLAA. Flown on 2027-01-01: the trails were no longer visible.
 
 ### Weapons fire and faces
 
