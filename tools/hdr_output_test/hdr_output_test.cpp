@@ -146,16 +146,6 @@ void smoothTests(Bench& t) {
     std::set<float> few;
     for (const Rgb& v : other) few.insert(v.r);
     check(few == control, "a 16-bit picture of another size is not used");
-    // visual.dark_sky_smoothing changes the picture before the dither: the pass must be handed that one, or no pixel would match.
-    const auto patches = t.picture(W, H, [](UINT x, UINT) { const float v = (1.0f + 0.25f * static_cast<float>(x / 32 % 4)) / 255.0f; return Rgb{v, v, v}; });
-    edvr::Config::get().set("visual.dark_sky_smoothing", "on");
-    back = t.rounded(patches.Get(), 7, W, H);
-    ID3D11ShaderResourceView* const smoothed = edvr::smoothGradientsPicture(&noise);
-    edvr::hdrConvert(t.ctx.Get(), back.Get(), smoothed, noise, look(1.0f), true);
-    c = {};
-    for (int i = 0; i < 2000 && !(edvr::hdrConvertCensus(t.ctx.Get(), &c) && c.pixels); ++i) Sleep(1);
-    check(smoothed != patches.Get() && c.precise == W * H, "with the dark sky smoothed, every pixel still comes from 16 bits");
-    edvr::Config::get().set("visual.dark_sky_smoothing", "off");
     edvr::smoothGradientsFrame(8);
     check(edvr::smoothGradientsPicture(nullptr) == nullptr, "the frame boundary drops the picture");
 }

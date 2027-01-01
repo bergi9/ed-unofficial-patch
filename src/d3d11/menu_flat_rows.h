@@ -78,8 +78,6 @@ inline constexpr size_t kFlatPageRowCount = sizeof(kFlatPageRows) / sizeof(kFlat
 inline constexpr FlatPageRow kFlatVisualRows[] = {
     {"visual", "intro_video", FlatRowRead::Allowlist},
     {"visual", "star_glow",   FlatRowRead::Allowlist},
-    // Dark sky smoothing (2027-01-01, dark_sky_smooth_shader.h): flat only, so `menu flat_visual`.
-    {"visual", "dark_sky_smoothing", FlatRowRead::Allowlist},
     // HDR output (2027-01-01, hdr_output.h): flat only, so `menu flat_visual`.
     {"visual", "hdr_output",  FlatRowRead::Allowlist},
     {"visual", "hdr_highlights", FlatRowRead::Allowlist},

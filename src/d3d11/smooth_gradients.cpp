@@ -34,11 +34,8 @@ struct State {
     Ptr<ID3D11ComputeShader> shader;
     Ptr<ID3D11Buffer> constants;
     bool shaderFailed = false;
-    Ptr<ID3D11ComputeShader> skyShader;   // visual.dark_sky_smoothing
-    bool skyShaderFailed = false;
     Image precise;    // R16G16B16A16_UNORM: the tone pass's picture, clamped to 0..1 as the game's target clamps it
     Image dithered;   // R8G8B8A8: what the output copy reads
-    Image sky;        // R16G16B16A16_UNORM: the finished picture with its darkest tones smoothed, what the dither then reads
     uint32_t failedWidth = 0, failedHeight = 0;   // a size an image could not be made at: not tried again until it changes
     // The admitted tone draw, between smoothGradientsToneDraw and End.
     const void* pendingTarget = nullptr;
@@ -60,7 +57,6 @@ struct State {
 };
 State& g = *new State;   // leaked on purpose: no D3D object is released from static destruction under the loader lock
 FaultBudget g_budget("smoothGradients.pass", 4);
-FaultBudget g_skyBudget("smoothGradients.darkSky", 4);
 
 struct Constants {
     uint32_t width, height, frame, dither;
@@ -77,7 +73,6 @@ void failed(const char* what, HRESULT hr) {
 void releaseImages() {
     g.precise = Image{};
     g.dithered = Image{};
-    g.sky = Image{};
     g.picture.Reset();
     g.failedWidth = g.failedHeight = 0;
     g.pendingTarget = g.heldTarget = g.copied = nullptr;
@@ -151,8 +146,8 @@ bool plainTexture(ID3D11View* view, Ptr<ID3D11Texture2D>& texture, D3D11_TEXTURE
     return desc.MipLevels == 1 && desc.ArraySize == 1 && desc.SampleDesc.Count == 1;
 }
 
-// One pass over one picture. Every compute slot it uses goes back as the game had it.
-void run(ID3D11DeviceContext* ctx, ID3D11ComputeShader* shader, ID3D11ShaderResourceView* source, const Image& target, uint64_t frame, bool dither) {
+// The pass over one picture. Every compute slot it uses goes back as the game had it.
+void run(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* source, const Image& target, uint64_t frame, bool dither) {
     Ptr<ID3D11ComputeShader> gameShader;
     ID3D11ClassInstance* gameInstances[D3D11_SHADER_MAX_INTERFACES] = {};
     UINT gameInstanceCount = D3D11_SHADER_MAX_INTERFACES;
@@ -168,7 +163,7 @@ void run(ID3D11DeviceContext* ctx, ID3D11ComputeShader* shader, ID3D11ShaderReso
     ctx->UpdateSubresource(g.constants.Get(), 0, nullptr, &constants, 0, 0);
     const UINT keep = ~0u;
     ID3D11UnorderedAccessView* uav = target.uav.Get();
-    ctx->CSSetShader(shader, nullptr, 0);
+    ctx->CSSetShader(g.shader.Get(), nullptr, 0);
     ctx->CSSetShaderResources(0, 1, &source);
     ctx->CSSetConstantBuffers(0, 1, g.constants.GetAddressOf());
     ctx->CSSetUnorderedAccessViews(0, 1, &uav, &keep);
@@ -183,27 +178,6 @@ void run(ID3D11DeviceContext* ctx, ID3D11ComputeShader* shader, ID3D11ShaderReso
     ctx->CSSetUnorderedAccessViews(0, 1, gameTarget.GetAddressOf(), &keep);
     for (UINT i = 0; i < gameInstanceCount; ++i)
         if (gameInstances[i]) gameInstances[i]->Release();
-}
-
-// visual.dark_sky_smoothing (dark_sky_smooth_shader.h): the finished 16-bit picture with the steps in its darkest tones smoothed out, or the
-// picture itself with the setting off and on a failure.
-ID3D11ShaderResourceView* darkSky(ID3D11DeviceContext* ctx, uint64_t frame, ID3D11ShaderResourceView* picture, const D3D11_TEXTURE2D_DESC& td) {
-    if (!Config::get().getBool("visual.dark_sky_smoothing", false)) {
-        g.sky = Image{};
-        return picture;
-    }
-    if (!g.skyShader && !g.skyShaderFailed) {
-        const HRESULT hr = g.device->CreateComputeShader(kDarkSkySmoothBytecode, sizeof(kDarkSkySmoothBytecode), nullptr, &g.skyShader);
-        g.skyShaderFailed = FAILED(hr);
-        if (FAILED(hr)) failed("making the dark-sky pass", hr);
-    }
-    if (!g.skyShader || !ensureImage(g.sky, td.Width, td.Height, false)) return picture;
-    if (!guardedBudget(g_skyBudget, [&] { run(ctx, g.skyShader.Get(), picture, g.sky, frame, false); })) {
-        ++g.window.failed;
-        return picture;
-    }
-    ++g.window.sky;
-    return g.sky.srv.Get();
 }
 
 }  // namespace
@@ -341,7 +315,7 @@ ID3D11ShaderResourceView* smoothGradientsInput(ID3D11DeviceContext* ctx, uint64_
     }
     if (!ensureShader() || !ensureImage(g.precise, td.Width, td.Height, false)) return nullptr;
     g.heldTarget = nullptr;
-    if (!guardedBudget(g_budget, [&] { run(ctx, g.shader.Get(), game, g.precise, frame, false); })) {
+    if (!guardedBudget(g_budget, [&] { run(ctx, game, g.precise, frame, false); })) {
         ++g.window.failed;
         return nullptr;
     }
@@ -358,13 +332,12 @@ ID3D11ShaderResourceView* smoothGradientsDither(ID3D11DeviceContext* ctx, uint64
     if (!plainTexture(picture, texture, td) || texture.Get() == g.dithered.texture.Get() || !ensureShader() ||
         !ensureImage(g.dithered, td.Width, td.Height, true))
         return picture;
-    ID3D11ShaderResourceView* const finished = darkSky(ctx, frame, picture, td);
-    if (!guardedBudget(g_budget, [&] { run(ctx, g.shader.Get(), finished, g.dithered, frame, true); })) {
+    if (!guardedBudget(g_budget, [&] { run(ctx, picture, g.dithered, frame, true); })) {
         ++g.window.failed;
         return picture;
     }
     ++g.window.dithered;
-    g.picture = finished;
+    g.picture = picture;
     g.pictureNoise = static_cast<uint32_t>(frame & 63u);
     return g.dithered.srv.Get();
 }
@@ -384,10 +357,9 @@ void smoothGradientsFrame(uint64_t frame) {
 void smoothGradientsLogWindow() {
     const SmoothGradientsCounts w = g.window;
     if (!w.toneDraws && !w.precise && !w.converted && !w.dithered && !w.refused && !w.failed) return;
-    Log::get().note("smooth gradients 5s: tone-draws=%llu copies: 16-bit=%llu from-8-bit=%llu refused=%llu dithered=%llu dark-sky=%llu failed=%llu tone=%ux%u output=%ux%u",
+    Log::get().note("smooth gradients 5s: tone-draws=%llu copies: 16-bit=%llu from-8-bit=%llu refused=%llu dithered=%llu failed=%llu tone=%ux%u output=%ux%u",
                     static_cast<unsigned long long>(w.toneDraws), static_cast<unsigned long long>(w.precise), static_cast<unsigned long long>(w.converted),
-                    static_cast<unsigned long long>(w.refused), static_cast<unsigned long long>(w.dithered),
-                    static_cast<unsigned long long>(w.sky), static_cast<unsigned long long>(w.failed),
+                    static_cast<unsigned long long>(w.refused), static_cast<unsigned long long>(w.dithered), static_cast<unsigned long long>(w.failed),
                     g.precise.width, g.precise.height, g.dithered.width, g.dithered.height);
     g.window = SmoothGradientsCounts{};
 }
@@ -398,9 +370,8 @@ void smoothGradientsNoteDevice(ID3D11Device* device) {
     if (!device || device == g.device.Get()) return;
     releaseImages();
     g.shader.Reset();
-    g.skyShader.Reset();
     g.constants.Reset();
-    g.shaderFailed = g.skyShaderFailed = false;
+    g.shaderFailed = false;
     g.device = device;
 }
 

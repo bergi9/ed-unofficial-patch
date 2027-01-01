@@ -471,18 +471,6 @@ It needs Bloom on in Elite's graphics options, and the menu says so when Bloom
 is off. At 300 and above the brightest stars can show specks.
 [star-glow-2026-10-22.md](star-glow-2026-10-22.md).
 
-### Dark sky smoothing
-
-Elite's galaxy background comes in flat patches: its darkest tones, a level or
-two above black, change in steps with sharp edges, which show in a dark room
-and on a monitor in HDR mode. `visual.dark_sky_smoothing = on` blends the
-patches into each other, on a flat screen only. Each dark pixel takes the mean
-of the samples around it that are nearly the same, so stars, lines and edges
-stay, though the faintest outer glow of a star can get weaker. A fine woven
-pattern that some of the background has is mostly left. It works on the
-picture `fix.smooth_gradients` keeps, so it needs that and anti-aliasing on.
-It is `off` by default.
-
 ### HDR output
 
 On a flat screen in HDR mode, `visual.hdr_output = on` sends the picture out as
