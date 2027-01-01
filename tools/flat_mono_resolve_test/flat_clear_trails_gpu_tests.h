@@ -1,7 +1,8 @@
 #pragma once
 // What the finish takes back from DLSS's picture (FlatMonoResolveFrame::clearTrails, fix.dlss_clear_trails), on WARP. The stub backend hands over a
-// picture made here: this frame's, plus a broad patch nothing in the frame accounts for (a trail) and one bright texel (a star).
-//   1  the copy route, at the display's size and above it, with a raster phase: the trail goes, the star stays, the rest is left alone
+// picture made here: this frame's, plus a broad patch and a thin line nothing in the frame accounts for (a trail, and what a
+// model's grid leaves of one) and one texel far brighter than the frame's own sample of it (a star).
+//   1  the copy route, at the display's size and above it, with a raster phase: the trail and the line go, the star stays, the rest is left alone
 //   2  control: with the flag off, and under FSR with it on, the backend's picture comes through
 //   3  a frame brighter than the backend's picture is filled in as well
 //   4  the HDR route does the same through its pixel shader
@@ -21,19 +22,20 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     using edvr::FlatMonoResolveMode;
     const UINT w = ResolveFixture::w, h = ResolveFixture::h;
     ResolveFixture env(device, context);
-    constexpr float kSky = .0625f, kTrail = .25f, kStar = .875f;
+    constexpr float kSky = .0625f, kTrail = .25f, kLine = .125f, kStar = .875f, kStarSample = .25f;
+    const UINT starX = w * 13 / 16, starY = h / 2;   // in the frame
     std::vector<float> z(size_t(w) * h, .01f);
     auto depthTexture = texture(device, w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, z.data(), w * 4);
     auto depthView = view(device, depthTexture.Get());
 
-    // The backend's picture at the size of its output: the sky, a trail over the left half, a star in the right.
+    // The backend's picture at the size of its output: the sky, a trail over the left half, a line and a star in the right.
     const auto picture = [&](UINT size, float sky, float trail) {
         std::vector<uint16_t> px(size_t(size) * size * 4, clearTrailsHalf(1));
         for (UINT y = 0; y < size; ++y)
             for (UINT x = 0; x < size; ++x)
                 for (int c = 0; c < 3; ++c) {
-                    const bool star = x == size * 3 / 4 && y == size / 2;
-                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : sky);
+                    const bool star = x == size * 13 / 16 && y == size / 2;
+                    px[(size_t(y) * size + x) * 4 + c] = clearTrailsHalf(star ? kStar : x < size / 2 ? trail : x == size * 5 / 8 ? kLine : sky);
                 }
         return texture(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, px.data(), size * 8);
     };
@@ -46,9 +48,11 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     camera(f.camera);
     camera(f.previousCamera);
     env.engine(f);
-    struct Seen { bool ok; float trail, sky, star; };
+    struct Seen { bool ok; float trail, line, sky, star; };
     const char* reason = nullptr;
     // Two frames (the first of a run is a reset, where every pixel is the current one), then the three places.
+    std::vector<uint32_t> radiance(size_t(w) * h, hdrgpu::pack(kSky, kSky, kSky));
+    radiance[size_t(starY) * w + starX] = hdrgpu::pack(kStarSample, kStarSample, kStarSample);
     const auto run = [&](FlatMonoResolveMode mode, UINT size, bool clear, float sky, float trail, ID3D11Texture2D* hdr) {
         auto made = picture(size, sky, trail);
         backendPicture = made.Get();
@@ -56,18 +60,14 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         f.mode = mode;
         f.outputWidth = f.outputHeight = size;
         f.clearTrails = clear;
-        Seen s{true, -1, -1, -1};
+        Seen s{true, -1, -1, -1, -1};
         ComPtr<ID3D11ShaderResourceView> out;
-        std::vector<uint32_t> before(size_t(w) * h);
         for (int i = 0; i < 2; ++i) {
             f.reset = i == 0;
             ++f.frame;
             out.Reset();
             s.ok = edvr::flatMonoResolve(device, context, f, &out, &reason) && s.ok;
-            if (i == 0 && hdr) {   // the route writes into its input: put the frame back
-                for (auto& p : before) p = hdrgpu::pack(kSky, kSky, kSky);
-                context->UpdateSubresource(hdr, 0, nullptr, before.data(), w * 4, 0);
-            }
+            if (i == 0 && hdr) context->UpdateSubresource(hdr, 0, nullptr, radiance.data(), w * 4, 0);   // the route writes into its input: put the frame back
         }
         backendPicture = nullptr;
         ComPtr<ID3D11Texture2D> t = hdr;
@@ -95,15 +95,17 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
             return readPixel(context, t.Get(), p, 4, x, y) ? p[0] / 255.f : -1.f;
         };
         s.trail = at(size / 4, size / 2);
-        s.sky = at(size * 3 / 4, size / 4);
-        s.star = at(size * 3 / 4, size / 2);
+        s.line = at(size * 5 / 8, size / 4);
+        s.sky = at(size * 7 / 8, size / 4);
+        s.star = at(size * 13 / 16, size / 2);
         return s;
     };
     const auto near_ = [](float a, float b) { return std::fabs(a - b) < .004f; };
-    const auto say = [](const char* what, const Seen& s) { std::printf("  clear trails, %s: trail %.4f, sky %.4f, star %.4f\n", what, s.trail, s.sky, s.star); };
+    const auto say = [](const char* what, const Seen& s) { std::printf("  clear trails, %s: trail %.4f, line %.4f, sky %.4f, star %.4f\n", what, s.trail, s.line, s.sky, s.star); };
 
     // 1 to 3: the copy route with a 16-bit colour, so the picture is read back finely
     std::vector<uint16_t> flat(size_t(w) * h * 4, uint16_t(kSky * 65535 + .5f));
+    for (int c = 0; c < 3; ++c) flat[(size_t(starY) * w + starX) * 4 + c] = uint16_t(kStarSample * 65535 + .5f);
     auto flatTexture = texture(device, w, h, DXGI_FORMAT_R16G16B16A16_UNORM, D3D11_BIND_SHADER_RESOURCE, flat.data(), w * 8);
     auto flatView = view(device, flatTexture.Get());
     f.color = flatView.Get();
@@ -114,18 +116,18 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         const Seen on = run(FlatMonoResolveMode::Dlss, size, true, kSky, kTrail, nullptr);
         say(size == w ? "DLSS at the display's size" : "DLSS below it", on);
         check(on.ok && near_(on.trail, kSky), "clear trails: a broad patch this frame does not have is taken back");
-        check(on.ok && near_(on.star, kStar), "clear trails: a star this frame's samples missed is kept");
+        check(on.ok && near_(on.star, kStar), "clear trails: a star this frame sampled at under a third of its brightness is kept");
+        check(on.ok && near_(on.line, kSky), "clear trails: a thin line this frame does not have is taken out");
         check(on.ok && near_(on.sky, kSky), "clear trails: what agrees with the frame is left alone");
         const Seen off = run(FlatMonoResolveMode::Dlss, size, false, kSky, kTrail, nullptr);
-        check(off.ok && near_(off.trail, kTrail) && near_(off.star, kStar), "clear trails: control, with the flag off the trail comes through");
+        check(off.ok && near_(off.trail, kTrail) && near_(off.line, kLine) && near_(off.star, kStar), "clear trails: control, with the flag off the trail and the line come through");
     }
     const Seen dlaa = run(FlatMonoResolveMode::Dlaa, w, true, kSky, kTrail, nullptr);
-    check(dlaa.ok && near_(dlaa.trail, kSky) && near_(dlaa.star, kStar), "clear trails: DLAA gets it too");
+    check(dlaa.ok && near_(dlaa.trail, kSky) && near_(dlaa.line, kSky) && near_(dlaa.star, kStar), "clear trails: DLAA gets it too");
     const Seen dark = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kSky / 4, nullptr);
     check(dark.ok && near_(dark.trail, kSky), "clear trails: a dark trail is filled in as well");
 
     // 4
-    std::vector<uint32_t> radiance(size_t(w) * h, hdrgpu::pack(kSky, kSky, kSky));
     auto hdrTexture = texture(device, w, h, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, radiance.data(), w * 4);
     auto hdrView = view(device, hdrTexture.Get());
     f.color = hdrView.Get();
@@ -136,8 +138,8 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
         const Seen on = run(mode, w, true, kSky, kTrail, hdrTexture.Get());
         say(dlss ? "HDR route, DLSS" : "HDR route, FSR", on);
-        check(on.ok && near_(on.trail, dlss ? kSky : kTrail) && std::fabs(on.star - kStar) < .02f,
-              dlss ? "clear trails: the HDR route takes the trail back and keeps the star" : "clear trails: FSR's picture is left alone");
+        check(on.ok && near_(on.trail, dlss ? kSky : kTrail) && near_(on.line, dlss ? kSky : kLine) && std::fabs(on.star - kStar) < .02f,
+              dlss ? "clear trails: the HDR route takes the trail and the line back and keeps the star" : "clear trails: FSR's picture is left alone");
     }
     context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
     const Seen hdrOff = run(FlatMonoResolveMode::Dlss, w, false, kSky, kTrail, hdrTexture.Get());

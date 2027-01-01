@@ -701,7 +701,10 @@ uint refusalClassAt(float2 rasterUv) {
 // motion of whatever is behind it, so the glow stays behind as a trail. EDVR's TAA has none because it holds its history to the range of the
 // current colours. Doing that to the model's picture makes small stars flicker with the jitter, so the pull towards that range goes only as far as
 // the model's picture and the current one differ AROUND the pixel: four samples a render pixel and a half out on each axis. A trail covers them, a
-// star or a fine line does not. resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
+// star or a fine line does not. That alone keeps the thin lines, eight output pixels apart, that the model leaves in a glow it drags along, since
+// they are as narrow as a star. So a pixel is also held to the frame's range outright, except above it where the frame has something small and
+// bright of its own there (its brightest sample over one and a half times its darkest): a star's peak may stand out by eight times that.
+// resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
 float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
     const int2 hi=int2(size.xy)-1,centre=int2(rasterUv*float2(size.xy));
     float3 low=3.402823e38,high=0;
@@ -719,6 +722,8 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
         }
         around*=.25;
         resolved+=clamp(pull,-max(around,0),max(-around,0));
+        const float3 room=8*max(high-1.5*low-(route.x!=0?0:.5/255),0);
+        resolved=clamp(resolved,low,high+room);
     }
     return resolved;
 }
