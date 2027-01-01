@@ -364,6 +364,12 @@ struct State {
     bool refusalPending[4]={false,false,false,false};
     uint32_t refusalWidth[4]={0,0,0,0}, refusalHeight[4]={0,0,0,0};
     uint32_t refusalWrite=0;
+    // fix.dlss_clear_trails' memory of the last frames (remember, flat_mono_shader_source.h), made on the first frame that clears trails and let
+    // go by the first that does not: the kernel, its two images in turn (trailLast: the one the previous frame wrote), and how many frames the
+    // running span of one jitter cycle holds (0: nothing is remembered).
+    ComPtr<ID3D11ComputeShader> remember;
+    Image trailMemory[2];
+    uint32_t trailLast=0, trailSpan=0, trailCycle=0;
     Image color, rawOverlay, depth[2], motion, rejection, expected, output[2], outputDomain[2];
     uint32_t width=0, height=0, outWidth=0, outHeight=0, evalWidth=0, evalHeight=0, current=0;
     // The spatial recovery's own images (spatialImages), for a frame the temporal set above does not fit: the input copy by format ([0] the
@@ -704,6 +710,7 @@ bool resources(const FlatMonoResolveFrame& f,const char** reason) {
     g.color={};g.rawOverlay={};g.depth[0]={};g.depth[1]={};g.motion={};g.rejection={};g.expected={};g.output[0]={};g.output[1]={};
     g.outputDomain[0]={};g.outputDomain[1]={};g.untrustedCoverageLast=false;
     g.klass={};g.classWidth=g.classHeight=0;   // the refusal census's class texture is the render size: made again by a frame that asks
+    g.trailMemory[0]={};g.trailMemory[1]={};g.trailSpan=0;   // the render size as well
     g.width=g.height=g.outWidth=g.outHeight=0;g.evalWidth=g.evalHeight=0;g.current=0;g.depthLast=0;g.prevDepthDirect=false;g.history=false;g.hdr=g.precise=false;
     const bool taa=f.mode==FlatMonoResolveMode::Taa;
     // The images' names for the HDR route's crumbs: which of the private textures each creation is.
@@ -786,6 +793,17 @@ bool ensureSecondDepth(uint32_t width,uint32_t height) {
     g.depth[1]={};
     if(!image(g.device.Get(),width,height,DXGI_FORMAT_R32_FLOAT,g.depth[1],true,"depth1")) {g.depth[1]={};return false;}
     return true;
+}
+// The trail check's memory: two images at the render size and the kernel. Without them the check does without it.
+bool ensureTrailMemory(uint32_t width,uint32_t height) {
+    if(!g.remember && FAILED(g.device->CreateComputeShader(kFlatMonoRememberBytecode,sizeof(kFlatMonoRememberBytecode),nullptr,g.remember.GetAddressOf())))
+        return false;
+    if(g.trailMemory[0].uav && g.trailMemory[1].uav)return true;
+    g.trailSpan=0;
+    if(image(g.device.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,g.trailMemory[0],true,"trail-memory0") &&
+       image(g.device.Get(),width,height,DXGI_FORMAT_R16G16B16A16_FLOAT,g.trailMemory[1],true,"trail-memory1"))return true;
+    g.trailMemory[0]={};g.trailMemory[1]={};
+    return false;
 }
 // Only a flat mixed-camera TAA frame needs output-domain history. These two
 // images follow output[2]'s ping-pong index and resource-size key.
@@ -1085,8 +1103,9 @@ bool hdrTargetView(ID3D11Texture2D* texture,const char** reason) {
 }
 // One triangle over the render-size target: the pixel shader `ps` (finish or spatial recovery) into H. The caller has
 // already isolated the context; this starts from its own clean state, as the compute finish does after an SDK.
+// trailMemory: what the finish compares a still picture with (t19), where it clears trails.
 void drawHdrTarget(ID3D11DeviceContext* context,ID3D11PixelShader* ps,uint32_t width,uint32_t height,
-                   ID3D11ShaderResourceView* const* views,uint32_t viewCount) {
+                   ID3D11ShaderResourceView* const* views,uint32_t viewCount,ID3D11ShaderResourceView* trailMemory=nullptr) {
     const char* which=ps==g.spatialHdr.Get()?"spatial":"finish";   // for the crumbs: the route's two pixel shaders
     {
         // H bound as the render target, with everything the draw reads: the crumbs name this step apart from the draw.
@@ -1094,6 +1113,7 @@ void drawHdrTarget(ID3D11DeviceContext* context,ID3D11PixelShader* ps,uint32_t w
         context->ClearState();
         ID3D11Buffer* cb0=g.constants.Get();context->PSSetConstantBuffers(0,1,&cb0);
         context->PSSetShaderResources(0,viewCount,views);
+        context->PSSetShaderResources(19,1,&trailMemory);
         ID3D11SamplerState* sampler=g.sampler.Get();context->PSSetSamplers(0,1,&sampler);
         context->IASetInputLayout(nullptr);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context->VSSetShader(g.hdrVs.Get(),nullptr,0);context->PSSetShader(ps,nullptr,0);
@@ -1110,6 +1130,7 @@ void drawHdrTarget(ID3D11DeviceContext* context,ID3D11PixelShader* ps,uint32_t w
     // Nothing of ours stays bound: the isolation guard's destructor clears the state once more before the game's returns.
     context->OMSetRenderTargets(0,nullptr,nullptr);
     ID3D11ShaderResourceView* none[17]={};context->PSSetShaderResources(0,viewCount,none);   // t12 is the optional late-overlay mask, t16 its raw H
+    context->PSSetShaderResources(19,1,none);
 }
 // The backend's availability ask, where the asker is the HDR route: the first such ask of a session is the SDK's own
 // initialisation (NGX's, or AMD's), the first call into code that has never run on a DXMT device, so the crumbs bracket it.
@@ -1553,7 +1574,19 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     if(f.keepOffscreenMotion)constants.debug[3]|=64u;   // the shader's offscreenOnly pixels keep their motion (frame generation)
     // A stale slot's offscreenOnly pixel too, only where a cockpit surface is ruled out: the vehicle frame excludes its volume, or the player is on foot.
     if(f.keepOffscreenMotion && (vehicleNow || f.onFootKnown))constants.debug[3]|=128u;
-    if(f.clearTrails && (f.mode==FlatMonoResolveMode::Dlss || f.mode==FlatMonoResolveMode::Dlaa))constants.debug[3]|=256u;
+    const bool clearing=f.clearTrails && (f.mode==FlatMonoResolveMode::Dlss || f.mode==FlatMonoResolveMode::Dlaa);
+    bool remembering=false;
+    if(clearing) {
+        constants.debug[3]|=256u;
+        remembering=ensureTrailMemory(f.renderWidth,f.renderHeight);
+        // A reset, a new length of the cycle or a first frame starts it over. A full span is followed by the next one.
+        const uint32_t cycle=(std::max)(f.jitterCycle,1u);
+        if(reset || g.trailCycle!=cycle)g.trailSpan=0;
+        g.trailCycle=cycle;
+        if(remembering)constants.debug[3]|=512u|(g.trailSpan==0?2048u:(g.trailSpan>=cycle?1024u:0u));
+    } else if(g.trailMemory[0].texture || g.trailMemory[1].texture) {
+        g.trailMemory[0]={};g.trailMemory[1]={};g.trailSpan=0;
+    }
     if(vehicleNow) {
         constants.debug[3]|=32u;
         for(int i=0;i<3;++i){constants.vehiclePosNow[i]=f.vehiclePosition[0][i];constants.vehiclePosPrev[i]=f.vehiclePosition[1][i];}
@@ -1692,9 +1725,23 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     if(!ok) {++stats.backendFailures;g.history=false;g.prevDepthDirect=false;stats.currentContinueRun=0;return false;}
     if(g_stageHook) g_stageHook(context, 3u);
     // What clearing the trails asks of the finish beside the two pictures: whether a surface is there, and how far it moved. Null without it.
-    const bool clearing=(constants.debug[3]&256u)!=0;
     ID3D11ShaderResourceView* const finishDepth=clearing?g.depth[depthIndex].srv.Get():nullptr;
     ID3D11ShaderResourceView* const finishMotion=clearing?g.motion.srv.Get():nullptr;
+    ID3D11ShaderResourceView* finishMemory=nullptr;
+    if(remembering) {
+        // This frame joins the memory before the finish reads it. An SDK has run since the last draw of ours: from the isolated empty state.
+        context->ClearState();
+        const uint32_t next=g.trailLast^1u;
+        ID3D11Buffer* rememberCb=g.constants.Get();context->CSSetConstantBuffers(0,1,&rememberCb);
+        context->CSSetShaderResources(0,1,&colorSrv);
+        ID3D11ShaderResourceView* before=g.trailMemory[g.trailLast].srv.Get();context->CSSetShaderResources(19,1,&before);
+        ID3D11UnorderedAccessView* memory=g.trailMemory[next].uav.Get();context->CSSetUnorderedAccessViews(4,1,&memory,nullptr);
+        context->CSSetShader(g.remember.Get(),nullptr,0);context->Dispatch((f.renderWidth+7)/8,(f.renderHeight+7)/8,1);
+        context->ClearState();
+        g.trailSpan=g.trailSpan>=g.trailCycle?1u:g.trailSpan+1u;
+        g.trailLast=next;
+        finishMemory=g.trailMemory[next].srv.Get();
+    }
     if(hdr) {
         // The result goes back into the game's HDR target through a pixel-shader draw: per pixel the backend's output,
         // or the raw input where the rejection mask says the history is not to be trusted; for EDVR's TAA (route y) its
@@ -1707,12 +1754,12 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
             ID3D11ShaderResourceView* paintViews[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
                 g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,g.klass.srv.Get(),
                 overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};
-            drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,paintViews,overlay?17:13);
+            drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,paintViews,overlay?17:13,finishMemory);
         } else {
             ID3D11ShaderResourceView* views[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
                 g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,nullptr,
                 overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};
-            drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,views,overlay?17:8);
+            drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,views,overlay?17:8,finishMemory);
         }
     } else if(!taa) {
         // SDKs may alter every stage. Start our final composite from the isolated
@@ -1723,6 +1770,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
         ID3D11ShaderResourceView* views[12]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
             g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,paintNow?g.klass.srv.Get():nullptr};
         context->CSSetShaderResources(0,paintNow?12:8,views);
+        context->CSSetShaderResources(19,1,&finishMemory);
         ID3D11SamplerState* sampler=g.sampler.Get();context->CSSetSamplers(0,1,&sampler);
         ID3D11UnorderedAccessView* out=g.output[1].uav.Get();context->CSSetUnorderedAccessViews(4,1,&out,nullptr);
         context->CSSetShader(g.finish.Get(),nullptr,0);context->Dispatch((evalW+7)/8,(evalH+7)/8,1);
@@ -2136,6 +2184,8 @@ bool flatMonoResolveTestRefusalResources() {
 bool flatMonoResolveTestSecondDepth() {
     return g.mode!=FlatMonoResolveMode::Taa && g.depth[1].texture;
 }
+// Test-only, likewise: whether the trail check's memory of the last frames exists, which only a frame that clears trails makes.
+bool flatMonoResolveTestTrailMemory() { return g.trailMemory[0].texture || g.trailMemory[1].texture; }
 // Test-only, likewise: the SMAA lookup failure seam (see g_testSmaaFault above). Each call replaces the counts; zeros restore production.
 void flatMonoResolveTestSmaaFault(int areaFaults,int searchFaults,void (*observe)(ID3D11Texture2D*)) {
     g_testSmaaFault=SmaaLookupFault{areaFaults,searchFaults,observe};

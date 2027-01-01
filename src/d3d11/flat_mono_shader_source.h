@@ -23,7 +23,8 @@ cbuffer Mono : register(b0) {
                  // asks the record under it first (staleRecordBefore; flat only). Bit 5 (value 32): the vehicle frame is set (flat, in a vehicle, with the
                  // steady-detail depth check): the player vehicle's cockpit rig root, its pose this frame and last and its sphere, below; a near pixel inside the
                  // sphere with no motion of its own rides it (vehicleBefore). Bit 8 (value 256): the finish clears the trails NVIDIA's model leaves
-                 // (trailCleared; flat DLSS and DLAA only). Zero leaves the old shader path unchanged.
+                 // (trailCleared; flat DLSS and DLAA only). Bit 9 (value 512): what the last frames showed is at t19 for it. Bit 10 (value 1024): a
+                 // span of that memory ends before this frame; bit 11 (value 2048): it starts over (remember). Zero leaves the old shader path unchanged.
     float4 foregroundDepth; // SDK common-near/world-near scale, only read with debug.w bit 1
     float4 celestialTanNow; float4 celestialTanPrev; // the planet records' tangents (l, r, b, t) now and last frame: only read with debug.w bit 3
     float4 vehiclePosNow; float4 vehiclePosPrev; // the vehicle's cockpit rig root position (xyz, world, as the pool holds it) at this frame's emit and last frame's
@@ -57,11 +58,12 @@ StructuredBuffer<CelestialRecord> CelestialRecords : register(t18); // prep only
 Texture2D<float4> OverlayColor : register(t16);         // HDR finish only, bound in overlay frames: the raw H with the protected late overlays
                                                          // drawn (t0 is then the CLEAN H, the image the backend was handed)
 SamplerState LinearClamp : register(s0);
+Texture2D<float4> TrailMemory : register(t19);         // remember's last result, and the finish's with debug.w bit 9: the brightest and darkest lately
 RWTexture2D<float> OutDepth : register(u0);
 RWTexture2D<float2> OutMotion : register(u1);
 RWTexture2D<float> OutRejection : register(u2);
 RWTexture2D<float> OutExpected : register(u3);
-RWTexture2D<float4> OutColor : register(u4);
+RWTexture2D<float4> OutColor : register(u4);          // remember's too: the memory it writes
 RWTexture2D<uint> OutClass : register(u5);            // prep only, bound when debug.x or debug.y: what the pixel is and whether its history was refused
 RWByteAddressBuffer RefusalCounts : register(u6);     // the census kernel's: 16 stripes of 25 counters, 16 by class, 8 by weapon-refused reason and the accepted skinned pixels (flat_mono_refusal.h)
 RWTexture2D<float> OutOutputDomain : register(u7);    // TAA only: 1 when all current colour taps are trusted world
@@ -705,7 +707,13 @@ uint refusalClassAt(float2 rasterUv) {
 // they are as narrow as a star. So a sky pixel (no depth) that moves is also held to the frame's range outright, except above it where the frame has
 // something small and bright of its own there (its brightest sample over one and a half times its darkest): a star's peak may stand out by eight
 // times that. A solid surface is not: a hull's edge or a railing can fall between every sample of a frame, and would flicker with the jitter. Nor
-// is a still sky, for the same reason. A solid surface at rest on the screen is left to the model altogether, which has it right.
+// is a still sky, for the same reason. Where nothing moves the pixel is held to what the last frames showed there instead (remember): a full jitter
+// cycle samples every edge, so a real line is in that range in every frame, and what the model has left over from a glow that is gone, which it can
+// keep for as long as the picture stands still, is not. A quarter of the range is allowed on top, since a cycle's samples need not hit a peak.
+// Until then a surface at rest is left to the model, unless it is as far as only a planet is: that has no edges that thin.
+float trailLuma(float3 c) { return dot(c,float3(.25,.5,.25)); }
+// Farther than 20 km, as SceneDepth holds it (reversed-Z, near plane 0.025 m).
+static const float kTrailFarDepth=.025/20000;
 // resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
 float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
     const int2 hi=int2(size.xy)-1,centre=int2(rasterUv*float2(size.xy));
@@ -715,11 +723,12 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
         low=min(low,v);high=max(high,v);
     }
     const float3 pull=clamp(resolved,low,high)-resolved;
-    const bool solid=any(SceneDepth.GatherRed(LinearClamp,rasterUv)>0);
+    const bool solid=any(SceneDepth.GatherRed(LinearClamp,rasterUv)>kTrailFarDepth);
     // 0 at rest, 1 from one render pixel a frame.
     const float moving=saturate((length(Motion.Load(int3(clamp(centre,0,hi),0)))-.25)/.75);
     // A quarter of an 8-bit level on the copy route is not worth four more samples. The HDR route's radiance has no such scale.
-    [branch]if(any(abs(pull)>(route.x!=0?0:.25/255)) && (!solid || moving>0)) {
+    const bool outside=any(abs(pull)>(route.x!=0?0:.25/255));
+    [branch]if(outside && (!solid || moving>0)) {
         float3 around=0;
         [unroll]for(int i=0;i<4;++i) {
             const float2 at=float2((i&1)!=0?1.5:-1.5,(i&2)!=0?1.5:-1.5)/float2(size.xy);
@@ -730,7 +739,36 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
         const float3 room=8*max(high-1.5*low-(route.x!=0?0:.5/255),0);
         if(!solid)resolved=lerp(resolved,clamp(resolved,low,high+room),moving);
     }
+    [branch]if(outside && moving<1 && (debug.w&512u)!=0) {
+        const float4 spans=TrailMemory.Load(int3(clamp(centre,0,hi),0));
+        const float top=max(spans.x,spans.z),bottom=min(spans.y,spans.w);
+        // The second part is the memory's own rounding (fp16), and on the copy route a quarter of an 8-bit level.
+        const float room=.25*(top-bottom)+top*.002+(route.x!=0?0:.25/255);
+        const float3 seen=clamp(resolved,low,high);
+        const float luma=trailLuma(resolved),off=luma-clamp(luma,bottom-room,top+room),whole=luma-trailLuma(seen);
+        // Towards this frame's own colour, as far as brings the brightness back into the range.
+        if(off!=0 && whole!=0)resolved=lerp(resolved,seen,saturate(off/whole)*(1-moving));
+    }
     return resolved;
+}
+)HLSL"
+R"HLSL(
+// What trailCleared compares a still picture with: the brightest and the darkest of the 3x3 samples around each render pixel over the running
+// span of one jitter cycle (x, y) and over the one before it (z, w), so the two together always cover the last whole cycle. After a reset the
+// span before is not known and allows everything.
+[numthreads(8,8,1)]
+void remember(uint3 id:SV_DispatchThreadID) {
+    if(any(id.xy>=size.xy))return;
+    const int2 hi=int2(size.xy)-1;
+    float top=0,bottom=65504;
+    [unroll]for(int y=-1;y<=1;++y)[unroll]for(int x=-1;x<=1;++x) {
+        const float v=min(trailLuma(Color.Load(int3(clamp(int2(id.xy)+int2(x,y),0,hi),0)).rgb),65504);
+        top=max(top,v);bottom=min(bottom,v);
+    }
+    float4 spans=TrailMemory.Load(int3(id.xy,0));
+    if((debug.w&2048u)!=0)spans=float4(top,bottom,65504,0);
+    else if((debug.w&1024u)!=0)spans=float4(top,bottom,spans.xy);
+    OutColor[id.xy]=float4(max(spans.x,top),min(spans.y,bottom),spans.zw);
 }
 // Modern DLSS presets ignore NGX's bias-current-colour mask. Explicitly rejected
 // pixels must display current colour even when the backend declines that hint.

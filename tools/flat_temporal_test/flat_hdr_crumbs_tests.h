@@ -427,7 +427,7 @@ inline int flatHdrCrumbWiringTests() {
                     "if(overlay) context->CopyResource(g.rawOverlay.texture.Get(),color.Get());", "copyStep.close();",
                     "HdrCrumbSpan prepStep(", "context->Dispatch((f.renderWidth+7)/8,(f.renderHeight+7)/8,1);", "prepStep.close();",
                     "HdrCrumbSpan backendStep(", "ok=fsr3Evaluate(", "ok=dlaaEvaluate(", "backendStep.close();",
-                    "drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,views,overlay?17:8);"},
+                    "drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,views,overlay?17:8,finishMemory);"},
             "the resolve writes capture, copy, prep, backend and finish in the order it runs them, each crumb before its call");
     const std::string spatial = body(resolve, "bool flatMonoResolveSpatialFallback(ID3D11Device* device,ID3D11DeviceContext* context,const FlatMonoResolveFrame& f,");
     // The recovery copies into its own input image or the temporal set's when that fits (spatialImages, 2026-10-29), never through resources().
@@ -624,12 +624,15 @@ inline int flatHdrCrumbWiringTests() {
                count(solve, "ID3D11ShaderResourceView* views[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,") == 1 &&
                count(solve, "overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};") == 2,
            "both finish draws read the clean H at t0 in every frame, and bind the mask at t12 and the raw H at t16 in an overlay frame alone");
-    expect(count(solve, "const bool clearing=(constants.debug[3]&256u)!=0;") == 1 &&
+    expect(count(solve, "const bool clearing=f.clearTrails && (f.mode==FlatMonoResolveMode::Dlss || f.mode==FlatMonoResolveMode::Dlaa);") == 1 &&
                count(solve, "ID3D11ShaderResourceView* const finishDepth=clearing?g.depth[depthIndex].srv.Get():nullptr;") == 1 &&
                count(solve, "ID3D11ShaderResourceView* const finishMotion=clearing?g.motion.srv.Get():nullptr;") == 1,
            "the finish gets the depth at t1 and the motion at t4 only where it clears DLSS's trails");
-    expect(count(solve, "paintViews,overlay?17:13);") == 1 && count(solve, "views,overlay?17:8);") == 1 &&
+    expect(count(solve, "paintViews,overlay?17:13,finishMemory);") == 1 && count(solve, "views,overlay?17:8,finishMemory);") == 1 &&
                count(draw, "ID3D11ShaderResourceView* none[17]={};context->PSSetShaderResources(0,viewCount,none);") == 1,
            "the finish draws bind seventeen views in an overlay frame, otherwise thirteen with the refusal paint and eight without, and unbind as many");
+    expect(count(draw, "context->PSSetShaderResources(19,1,&trailMemory);") == 1 && count(draw, "context->PSSetShaderResources(19,1,none);") == 1 &&
+               count(solve, "ID3D11ShaderResourceView* finishMemory=nullptr;") == 1,
+           "the finish draws bind the trail check's memory at t19, null where there is none, and unbind it");
     return failures;
 }

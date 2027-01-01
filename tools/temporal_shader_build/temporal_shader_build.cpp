@@ -519,6 +519,8 @@ static int generateTemporal(const Options& o) {
         {"kHdrConvertBytecode", "hdr_convert_cs", "main", nullptr, {}, false, edvr::kHdrConvertCsHlsl},
         {"kFlatMonoTaaBytecode", "flat_mono_taa_cs", "taa", nullptr, {}, true},
         {"kFlatMonoFinishBytecode", "flat_mono_finish_cs", "finish", nullptr, {}, true},
+        // fix.dlss_clear_trails: what the last frames showed, which the finish compares a still picture with.
+        {"kFlatMonoRememberBytecode", "flat_mono_remember_cs", "remember", nullptr, {}, true},
         {"kFlatMonoSpatialBytecode", "flat_mono_spatial_cs", "spatial", nullptr, {}, true},
         // The VR world route's refusal census (design doc section 82, stage 2 experiment build): one counting pass over the class
         // texture the prep writes on a frame that samples. Made on first use, so a profile that never asks never creates it.

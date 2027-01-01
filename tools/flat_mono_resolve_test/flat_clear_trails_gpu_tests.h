@@ -5,11 +5,17 @@
 //   1  the copy route over a turning sky, at the display's size and above it, with a raster phase: the trail and the line go, the star stays
 //   2  control: with the flag off, and under FSR with it on, the backend's picture comes through
 //   3  a frame brighter than the backend's picture is filled in as well
-//   4  a still sky keeps the line, a moving surface too, and a surface at rest is the backend's picture untouched (thin edges would flicker)
-//   5  the HDR route does the same through its pixel shader
+//   4  a still sky keeps the line, a moving surface too, and a surface at rest is the backend's picture untouched (thin edges would flicker),
+//      until the memory holds a jitter cycle; a surface as far as a planet loses the trail at once
+//   5  what nothing in the last frames accounts for goes from a still sky and a surface at rest, and comes back after a reset; a line and a
+//      star the frames show in one phase of the cycle alone stay in every phase
+//   6  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <vector>
+
+namespace edvr { bool flatMonoResolveTestTrailMemory(); }
 
 inline uint16_t clearTrailsHalf(float v) {   // positive normal values only
     if (!(v > 0)) return 0;
@@ -55,8 +61,8 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     camera(f.previousCamera);
     env.engine(f);
     // What the frames show: sky or a surface, at rest or turning past by a pixel and a half a frame.
-    const auto world = [&](bool solid, bool moving) {
-        std::fill(z.begin(), z.end(), solid ? .01f : 0.f);
+    const auto world = [&](bool solid, bool moving, float depth = .01f) {
+        std::fill(z.begin(), z.end(), solid ? depth : 0.f);
         context->UpdateSubresource(depthTexture.Get(), 0, nullptr, z.data(), w * 4, 0);
         camera(f.camera);
         if (!moving) return;
@@ -72,7 +78,10 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     };
     struct Seen { bool ok; float trail, line, sky, star; };
     const char* reason = nullptr;
-    // Two frames (the first of a run is a reset, where every pixel is the current one), then the three places.
+    // Some frames (two unless said otherwise; the first of a run is a reset, where every pixel is the current one), then the four places. `each`
+    // is called before a frame is resolved.
+    int frames = 2;
+    std::function<void(int)> each;
     std::vector<uint32_t> radiance(size_t(w) * h, hdrgpu::pack(kSky, kSky, kSky));
     radiance[size_t(starY) * w + starX] = hdrgpu::pack(kStarSample, kStarSample, kStarSample);
     const auto run = [&](FlatMonoResolveMode mode, UINT size, bool clear, float sky, float trail, ID3D11Texture2D* hdr) {
@@ -84,12 +93,13 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         f.clearTrails = clear;
         Seen s{true, -1, -1, -1, -1};
         ComPtr<ID3D11ShaderResourceView> out;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < frames; ++i) {
+            if (each) each(i);
             f.reset = i == 0;
             ++f.frame;
             out.Reset();
             s.ok = edvr::flatMonoResolve(device, context, f, &out, &reason) && s.ok;
-            if (i == 0 && hdr) context->UpdateSubresource(hdr, 0, nullptr, radiance.data(), w * 4, 0);   // the route writes into its input: put the frame back
+            if (i + 1 < frames && hdr) context->UpdateSubresource(hdr, 0, nullptr, radiance.data(), w * 4, 0);   // the route writes into its input: put the frame back
         }
         backendPicture = nullptr;
         ComPtr<ID3D11Texture2D> t = hdr;
@@ -154,15 +164,48 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
 
     // 4
     struct Case { const char* what; bool solid, moving; float trail, line; };
-    const Case cases[] = {{"a still sky", false, false, kSky, kLine}, {"a moving surface", true, true, kSky, kLine}, {"a surface at rest", true, false, kTrail, kLine}};
+    const Case cases[] = {{"clear trails: a still sky", false, false, kSky, kLine}, {"clear trails: a moving surface", true, true, kSky, kLine}, {"clear trails: a surface at rest", true, false, kTrail, kLine}};
     for (const Case& k : cases) {
         world(k.solid, k.moving);
         const Seen s = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
-        say(k.what, s);
+        say(k.what + std::strlen("clear trails: "), s);
         check(s.ok && near_(s.trail, k.trail) && near_(s.line, k.line) && near_(s.star, kStar) && near_(s.sky, kSky), k.what);
     }
+    world(true, false, 1e-7f);
+    const Seen planet = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+    check(planet.ok && near_(planet.trail, kSky) && near_(planet.line, kLine), "clear trails: a surface as far as a planet, at rest, loses the trail at once");
 
-    // 5
+    // 5. The line and the star are in the frames of one phase alone, or in none.
+    const auto shown = [&](bool real, int i) {
+        const bool now = real && i % int(f.jitterCycle) == 3;
+        const UINT lineX = w * 5 / 8;
+        for (UINT y = 0; y < h; ++y)
+            for (int c = 0; c < 3; ++c) flat[(size_t(y) * w + lineX) * 4 + c] = uint16_t((now ? kLine : kSky) * 65535 + .5f);
+        for (int c = 0; c < 3; ++c) flat[(size_t(starY) * w + starX) * 4 + c] = uint16_t((now ? kStar : kStarSample) * 65535 + .5f);
+        context->UpdateSubresource(flatTexture.Get(), 0, nullptr, flat.data(), w * 8, 0);
+    };
+    for (const bool solid : {false, true}) {
+        world(solid, false);
+        const int cycle = int(f.jitterCycle);
+        each = [&](int i) { shown(false, i); };
+        frames = 2 * cycle + 1;
+        const Seen gone = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+        say(solid ? "a surface at rest, two cycles on" : "a still sky, two cycles on", gone);
+        check(gone.ok && near_(gone.trail, kSky) && near_(gone.line, kSky), "clear trails: what no frame of the last cycle shows is taken out where nothing moves");
+        each = [&](int i) { shown(true, i); };
+        bool kept = true;
+        for (frames = 3 * cycle; frames < 4 * cycle; ++frames) {
+            const Seen s = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+            kept = kept && s.ok && near_(s.line, kLine) && near_(s.star, kStar) && near_(s.trail, kSky);
+        }
+        check(kept, "clear trails: a line and a star one phase of the cycle shows stay in every phase");
+    }
+    check(edvr::flatMonoResolveTestTrailMemory(), "clear trails: the memory is there while trails are cleared");
+    shown(false, 0);
+    each = nullptr;
+    frames = 2;
+
+    // 6
     auto hdrTexture = texture(device, w, h, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, radiance.data(), w * 4);
     auto hdrView = view(device, hdrTexture.Get());
     f.color = hdrView.Get();
@@ -184,6 +227,17 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
     const Seen hdrRest = run(FlatMonoResolveMode::Dlss, w, true, kSky, kTrail, hdrTexture.Get());
     check(hdrRest.ok && near_(hdrRest.trail, kTrail) && near_(hdrRest.line, kLine), "clear trails: the HDR route leaves a surface at rest alone");
+    frames = 2 * int(f.jitterCycle) + 1;
+    context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
+    const Seen hdrGone = run(FlatMonoResolveMode::Dlss, w, true, kSky, kTrail, hdrTexture.Get());
+    say("HDR route, a surface at rest, two cycles on", hdrGone);
+    check(hdrGone.ok && near_(hdrGone.trail, kSky) && near_(hdrGone.line, kSky), "clear trails: the HDR route takes out what no frame of the last cycle shows");
+    frames = 2;
+    context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
+    f.clearTrails = false;
+    ComPtr<ID3D11ShaderResourceView> unused;
+    ++f.frame;
+    check(edvr::flatMonoResolve(device, context, f, &unused, &reason) && !edvr::flatMonoResolveTestTrailMemory(), "clear trails: the memory is let go by a frame that clears none");
     edvr::flatMonoResolveReset();
     expectedJx = expectedJy = 0;
     return 0;
