@@ -9,6 +9,8 @@
 //   2. The resolve (or, on the HDR route, which resolved before the tone pass, the sharpening) reads that image in place of the 8-bit one
 //      and hands on a 16-bit picture.
 //   3. The last step into 8 bits, right before the game's own output copy, is dithered (smooth_gradients_shader.h).
+// With visual.dark_sky_smoothing on, one more pass runs on that 16-bit picture before step 3: the steps the game itself puts into its darkest
+// tones, which are there before any rounding, are smoothed out (dark_sky_smooth_shader.h).
 // The interface is drawn after that copy, and the HUD layer (fix.ui_quality) is laid over the dithered picture: neither is touched.
 //
 // THE IDENTITY. The 16-bit image stands for the game's picture only when nothing else wrote that picture: the caller passes the sequence
@@ -52,7 +54,7 @@ ID3D11ShaderResourceView* smoothGradientsInput(ID3D11DeviceContext* ctx, uint64_
 // The dithered 8-bit picture made from `picture`, at its size. `picture` itself on a failure. The caller owns no reference.
 ID3D11ShaderResourceView* smoothGradientsDither(ID3D11DeviceContext* ctx, uint64_t frame, ID3D11ShaderResourceView* picture);
 
-// This frame's 16-bit picture as it was before the dither, and the noise's frame, for the HDR output (hdr_output.h); null when the frame has none.
+// This frame's 16-bit picture as the dither read it, and the noise's frame, for the HDR output (hdr_output.h); null when the frame has none.
 // Until the frame boundary. The caller owns no reference.
 ID3D11ShaderResourceView* smoothGradientsPicture(uint32_t* noise);
 
@@ -61,6 +63,7 @@ struct SmoothGradientsCounts {
     uint64_t precise = 0;      // copies served from that image
     uint64_t converted = 0;    // copies served from the 8-bit picture
     uint64_t dithered = 0;     // pictures dithered
+    uint64_t sky = 0;          // of those, with their darkest tones smoothed first
     uint64_t refused = 0;      // copies whose view this cannot serve
     uint64_t failed = 0;       // a resource, a state or a pass that failed
 };

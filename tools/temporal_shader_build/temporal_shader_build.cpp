@@ -24,6 +24,7 @@
 #include "../../src/d3d11/reticle_depth_shader.h"   // F85c: the reticle's hit-depth march
 #include "../../src/d3d11/head_containment_shader.h"   // F119: the head containment depth grid
 #include "../../src/d3d11/smooth_gradients_shader.h"
+#include "../../src/d3d11/dark_sky_smooth_shader.h"
 #include "../../src/d3d11/hdr_convert_shader.h"
 #include "../../src/d3d11/concourse_pane_shaders.h"    // the concourse cull's bake, backdrop and pane shaders, as text built from the cull core's constants
 #include "../../src/d3d11/visor_census_shader.h"   // F121b: the census of the HDR scene after the visor draw
@@ -515,6 +516,8 @@ static int generateTemporal(const Options& o) {
         {"kFlatDofBlurBytecode", "flat_dof_blur_cs", "main", nullptr, {}, false, edvr::kFlatDofBlurCsHlsl},
         // fix.smooth_gradients (smooth_gradients_shader.h): the 16-bit copy and the dithered last step into 8 bits, one entry.
         {"kSmoothGradientsBytecode", "smooth_gradients_cs", "main", nullptr, {}, false, edvr::kSmoothGradientsCsHlsl},
+        // visual.dark_sky_smoothing (dark_sky_smooth_shader.h): the same picture with the steps in its darkest tones smoothed out.
+        {"kDarkSkySmoothBytecode", "dark_sky_smooth_cs", "main", nullptr, {}, false, edvr::kDarkSkySmoothCsHlsl},
         // visual.hdr_output (hdr_convert_shader.h): the game's picture into linear scRGB.
         {"kHdrConvertBytecode", "hdr_convert_cs", "main", nullptr, {}, false, edvr::kHdrConvertCsHlsl},
         {"kFlatMonoTaaBytecode", "flat_mono_taa_cs", "taa", nullptr, {}, true},

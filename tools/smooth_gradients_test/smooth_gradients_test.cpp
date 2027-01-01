@@ -10,6 +10,8 @@
 //    displace the picture the copy reads.
 //  - WHAT IS NOT A TONE PASS, each refused with the game's state untouched: another target format, an input that is no scene, one of
 //    another size, a depth buffer, a second target, blending.
+//  - THE DARK SKY (visual.dark_sky_smoothing). Patches a quarter of a level apart become a ramp; a star, a full-level edge, brighter tones, a
+//    true ramp and, with the setting off, the whole picture come through as they were.
 //  - THE STATE. After the bracket and after each pass the game's targets and compute bindings are back, by identity.
 //  - THE WIRING in flat_runtime.cpp and flat_runtime.h, by text, with a control for each: the rig cannot run the flat runtime.
 //   smooth_gradients_test --dry-run | --self-test <repo root>
@@ -327,6 +329,91 @@ void refusalTests(Scene& s) {
     }
 }
 
+// What the dither read, in levels, one channel.
+std::vector<float> skyOf(Scene& s, uint64_t frame, ID3D11ShaderResourceView* picture, int channel) {
+    std::vector<float> out;
+    edvr::smoothGradientsDither(s.ctx.Get(), frame, picture);
+    ID3D11ShaderResourceView* now = edvr::smoothGradientsPicture(nullptr);
+    ComPtr<ID3D11Resource> resource;
+    if (!now) return out;
+    now->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture, staging;
+    resource.As(&texture);
+    D3D11_TEXTURE2D_DESC td{};
+    texture->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.BindFlags = td.MiscFlags = 0;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    D3D11_MAPPED_SUBRESOURCE map{};
+    if (td.Format != DXGI_FORMAT_R16G16B16A16_UNORM || FAILED(s.dev->CreateTexture2D(&td, nullptr, &staging))) return out;
+    s.ctx->CopyResource(staging.Get(), texture.Get());
+    if (FAILED(s.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return out;
+    for (UINT y = 0; y < td.Height; ++y)
+        for (UINT x = 0; x < td.Width; ++x)
+            out.push_back(reinterpret_cast<const uint16_t*>(static_cast<const char*>(map.pData) + y * map.RowPitch)[x * 4 + channel] / 257.0f);
+    s.ctx->Unmap(staging.Get(), 0);
+    return out;
+}
+
+void skyTests(Scene& s) {
+    constexpr UINT w = 512, h = 160;
+    const auto make = [&](auto&& levels) {
+        std::vector<uint16_t> px;
+        for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x)
+                for (int c = 0; c < 4; ++c) px.push_back(static_cast<uint16_t>((c == 3 ? 255.0f : levels(x, y)) * 257.0f + 0.5f));
+        D3D11_TEXTURE2D_DESC td{w, h, 1, 1, DXGI_FORMAT_R16G16B16A16_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        const D3D11_SUBRESOURCE_DATA data{px.data(), w * 8, 0};
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        check(SUCCEEDED(s.dev->CreateTexture2D(&td, &data, &texture)) && SUCCEEDED(s.dev->CreateShaderResourceView(texture.Get(), nullptr, &srv)), "a sky");
+        return srv;
+    };
+    const auto star = [](UINT x, UINT y) { return x >= 250 && x < 253 && y >= 80 && y < 83; };
+    const auto patches = [&](UINT x, UINT y) { return star(x, y) ? 120.0f : 0.5f + 0.25f * static_cast<float>(x / 64); };
+    const auto edge = [](UINT x, UINT) { return x < 256 ? 1.0f : 2.0f; };
+    const auto bright = [](UINT x, UINT) { return 16.0f + 0.25f * static_cast<float>(x / 64); };
+    const auto ramp = [&](UINT x, UINT) { return 1.0f + static_cast<float>(x) / w; };
+    // The largest change from one column to the next, and the largest distance from `want`, away from the picture's sides.
+    const auto jump = [&](const std::vector<float>& v) {
+        float most = 0;
+        for (UINT x = 70; v.size() == w * h && x < w - 70; ++x) most = (std::max)(most, std::fabs(v[20 * w + x] - v[20 * w + x - 1]));
+        return v.empty() ? 99.0f : most;
+    };
+    const auto distance = [&](const std::vector<float>& v, auto&& want) {
+        float most = v.size() == w * h ? 0.0f : 99.0f;
+        for (UINT y = 0; v.size() == w * h && y < h; ++y)
+            for (UINT x = 70; x < w - 70; ++x) most = (std::max)(most, std::fabs(v[y * w + x] - want(x, y)));
+        return most;
+    };
+    edvr::Config& cfg = edvr::Config::get();
+    const auto sky = make(patches);
+    cfg.set("visual.dark_sky_smoothing", "off");
+    const auto before = skyOf(s, 500, sky.Get(), 0);
+    check(edvr::smoothGradientsPicture(nullptr) == sky.Get() && edvr::smoothGradientsCounts().sky == 0 && jump(before) > 0.24f,
+          "off, the dither reads the picture itself, and the patches are there (the control)");
+    cfg.set("visual.dark_sky_smoothing", "on");
+    for (int c = 0; c < 3; ++c) check(jump(skyOf(s, 501, sky.Get(), c)) < 0.07f, "on, no step of a patch's size is left in one frame");
+    check(edvr::smoothGradientsPicture(nullptr) != sky.Get() && edvr::smoothGradientsCounts().sky == 3, "the smoothed picture is what is handed on, and counted");
+    std::vector<float> mean(w * h, 0.0f);
+    for (uint64_t f = 0; f < 64; ++f) {
+        const auto one = skyOf(s, 512 + f, sky.Get(), 0);
+        for (size_t i = 0; i < mean.size() && one.size() == mean.size(); ++i) mean[i] += one[i] / 64.0f;
+    }
+    check(jump(mean) < 0.02f, "over the noise's 64 frames the patches are a ramp");
+    bool kept = true;
+    for (UINT y = 80; y < 83; ++y)
+        for (UINT x = 250; x < 253; ++x) kept = kept && std::fabs(mean[y * w + x] - 120.0f) < 0.01f;
+    float around = 0;
+    for (UINT x = 220; x < 283; ++x) if (x < 250 || x >= 253) around = (std::max)(around, mean[81 * w + x]);
+    check(kept && around < 2.0f, "a star stays as it is and is not spread");
+    check(distance(skyOf(s, 503, make(edge).Get(), 0), edge) < 0.01f, "an edge of a full level stays where it is");
+    check(distance(skyOf(s, 504, make(bright).Get(), 0), bright) < 0.01f, "tones of 16 levels and up are left alone");
+    check(distance(skyOf(s, 505, make(ramp).Get(), 0), ramp) < 0.01f, "a true ramp keeps its place");
+    cfg.set("visual.dark_sky_smoothing", "off");
+    edvr::smoothGradientsFrame(505);
+}
+
 void stateTests(Scene& s) {
     const Target t(s, 64, 48);
     const auto uavTex = makeTexture(s.dev.Get(), 8, 8, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_UNORDERED_ACCESS);
@@ -347,8 +434,10 @@ void stateTests(Scene& s) {
     s.ctx->CSSetShaderResources(0, 1, view.GetAddressOf());
     s.ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
     s.ctx->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
+    edvr::Config::get().set("visual.dark_sky_smoothing", "on");   // all three passes
     ID3D11ShaderResourceView* wide = edvr::smoothGradientsInput(s.ctx.Get(), 400, t.srv.Get(), 0);
     check(wide && edvr::smoothGradientsDither(s.ctx.Get(), 400, wide) != wide, "both passes run");
+    edvr::Config::get().set("visual.dark_sky_smoothing", "off");
     s.ctx->CSGetShader(&csNow, nullptr, nullptr);
     s.ctx->CSGetShaderResources(0, 1, &viewNow);
     s.ctx->CSGetConstantBuffers(0, 1, &cbNow);
@@ -414,6 +503,7 @@ int main(int argc, char** argv) {
         noiseTests(s);
         identityTests(s);
         refusalTests(s);
+        skyTests(s);
         stateTests(s);
         s.ctx->ClearState();
         edvr::smoothGradientsRelease();

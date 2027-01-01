@@ -148,6 +148,8 @@ inline bool flatProfileReadsKey(const char* key) {
         std::strcmp(key, "fix.hud_antialiasing") == 0 ||
         // The 16-bit tone picture and the dithered last step (smooth_gradients.h), flat only. Unlisted, getBool answers false here and neither ever runs.
         std::strcmp(key, "fix.smooth_gradients") == 0 ||
+        // The pass over the darkest tones before that last step (dark_sky_smooth_shader.h), flat only. Unlisted, it reads as off here.
+        std::strcmp(key, "visual.dark_sky_smoothing") == 0 ||
         // The HDR output (hdr_output.h), flat only. Unlisted, getBool answers false here and Elite's window stays SDR.
         std::strcmp(key, "visual.hdr_output") == 0 ||
         std::strcmp(key, "visual.hdr_highlights") == 0 ||

@@ -550,14 +550,14 @@ void panelTable(const std::string& root, const std::string& gen) {
               qualityOff && std::strcmp(qualityOff, "Turn on UI quality to use this.") == 0 &&
               aaOff && std::strcmp(aaOff, "Turn on anti-aliasing to use this.") == 0,
           "both dust controls name the missing dust, HDR layer, or anti-aliasing setting");
-    const char* const visualOrder[][2] = {{"visual", "intro_video"}, {"visual", "star_glow"}, {"visual", "hdr_output"}, {"visual", "hdr_highlights"},
+    const char* const visualOrder[][2] = {{"visual", "intro_video"}, {"visual", "star_glow"}, {"visual", "dark_sky_smoothing"}, {"visual", "hdr_output"}, {"visual", "hdr_highlights"},
                                           {"visual", "cockpit_glass"}, {"visual", "cockpit_glass_dirt"}, {"visual", "cockpit_glass_lights"},
                                           {"fix", "particle_billboard"}, {"fix", "supercruise_dust"}, {"fix", "normal_space_dust"},
                                           {"fix", "normal_space_dust_gain"}, {"fix", "normal_space_dust_offset_copy"}};
-    bool visualSame = kFlatVisualRowCount == 12;
-    for (size_t i = 0; visualSame && i < 12; ++i)
+    bool visualSame = kFlatVisualRowCount == 13;
+    for (size_t i = 0; visualSame && i < 13; ++i)
         visualSame = std::strcmp(kFlatVisualRows[i].section, visualOrder[i][0]) == 0 && std::strcmp(kFlatVisualRows[i].key, visualOrder[i][1]) == 0;
-    check(visualSame && flatProfileReadsKey("visual.hdr_output") && flatProfileReadsKey("visual.hdr_highlights") &&
+    check(visualSame && flatProfileReadsKey("visual.dark_sky_smoothing") && flatProfileReadsKey("visual.hdr_output") && flatProfileReadsKey("visual.hdr_highlights") &&
               flatProfileReadsKey("visual.hdr_peak_nits") && flatProfileReadsKey("visual.hdr_white_nits") && flatProfileReadsKey("visual.hdr_gamma") &&
               flatVisualHasRow("visual", "star_glow") && flatVisualHasRow("visual", "cockpit_glass") && flatVisualHasRow("visual", "cockpit_glass_dirt") &&
               flatVisualHasRow("fix", "particle_billboard") && !flatVisualHasRow("fix", "temporal_aa") && flatProfileReadsKey("fix.particle_billboard") &&
