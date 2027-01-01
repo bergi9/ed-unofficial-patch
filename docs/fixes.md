@@ -196,11 +196,11 @@ The game gives an engine's glow, its exhaust plume and other lights no motion
 of their own, so DLSS moves them with the sky behind them and a faint trail
 stays where the light was. `fix.dlss_clear_trails` compares DLSS's picture with
 the current frame after each step, as TAA does inside its own, and takes back
-what is only left over. Small stars are left to DLSS. Where nothing moves on the
-screen, one frame is not enough to go by: a station's railings seen from the pad
-can be thinner than the gaps between a frame's samples, and would flicker. There
-the picture is held to the smooth slope of the colours around each pixel, except
-as far as the last 8 to 16 frames had fine detail there, so a real line stays
+what is only left over. Small stars are left to DLSS. One frame is not enough to
+go by for thin lines: a station's railings seen from the pad can be thinner than
+the gaps between a frame's samples, and would flicker. So the picture is held to
+the smooth slope of the colours around each pixel, except as far as the last 8
+to 16 frames had fine detail there, followed as it moves, so a real line stays
 and a leftover goes within that time. It is `on` by default, on a flat screen
 only, with DLSS and DLAA.
 
@@ -210,7 +210,10 @@ standing on a still sky and over a planet. Comparing the picture with the
 brightest and darkest of the last frames looked better, but a hard boost left
 dark upright lines in its glow: a glow that flares up is dark and bright within
 those frames, so the lines were inside that range. Comparing it with the slope
-and the detail instead came after those flights and has not been flown.
+and the detail instead made them fainter but left some, for two likely reasons:
+it did so only where nothing moved, and it took the steps of the game's own glow
+textures for detail. Following the movement and ignoring steps below one 8-bit
+level came after those flights and has not been flown.
 
 ### Weapons fire and faces
 

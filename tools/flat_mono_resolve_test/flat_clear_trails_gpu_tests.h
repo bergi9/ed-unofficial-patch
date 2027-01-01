@@ -10,7 +10,9 @@
 //   5  what nothing in the last frames accounts for goes from a still sky and a surface at rest, and comes back after a reset; a line and a
 //      star the frames show in one phase of the cycle alone stay in every phase
 //   6  a dark line in a glow that has just flared up goes from a still sky and a surface at rest, and so does one fainter than the glow's own slope
-//   7  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
+//   7  so does one over a glow with coarse steps of its own; a leftover goes while the view turns as well, and a line the frames showed stays with
+//      the surface it is on
+//   8  the HDR route does the same through its pixel shader, and the memory is let go when nothing clears trails
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -228,11 +230,53 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
         say(solid ? "a slope on a surface at rest" : "a slope in a still sky", slope);
         check(slope.ok && near_(slope.line, .25f) && near_(slope.sky, .25f), "clear trails: a line fainter than the glow's own slope is taken out");
     }
+
+    // 7. Steps of 1.2 levels from texel to texel, and a line of 2.5.
+    for (const bool solid : {false, true}) {
+        world(solid, false);
+        frames = 2 * int(f.jitterCycle) + 1;
+        each = [&](int) {
+            for (UINT y = 0; y < h; ++y)
+                for (UINT x = 0; x < w; ++x)
+                    for (int c = 0; c < 3; ++c) flat[(size_t(y) * w + x) * 4 + c] = uint16_t((.25f + ((x ^ y) & 1 ? .6f : -.6f) / 255) * 65535 + .5f);
+            context->UpdateSubresource(flatTexture.Get(), 0, nullptr, flat.data(), w * 8, 0);
+        };
+        lineShown = .25f + 2.5f / 255;
+        const Seen steps = run(FlatMonoResolveMode::Dlss, 2 * w, true, .25f, .25f, nullptr);
+        say(solid ? "a stepped glow on a surface at rest" : "a stepped glow in a still sky", steps);
+        check(steps.ok && std::fabs(steps.line - .25f) < .8f / 255, "clear trails: a faint line over a glow with steps of its own is taken out");
+    }
     lineShown = kLine;
+    const auto column = [&](int at) {
+        for (UINT y = 0; y < h; ++y)
+            for (UINT x = 0; x < w; ++x)
+                for (int c = 0; c < 3; ++c) flat[(size_t(y) * w + x) * 4 + c] = uint16_t((int(x) == at ? kLine : kSky) * 65535 + .5f);
+        context->UpdateSubresource(flatTexture.Get(), 0, nullptr, flat.data(), w * 8, 0);
+    };
+    for (const bool solid : {false, true}) {
+        world(solid, true);
+        each = [&](int) { column(-1); };
+        const Seen turning = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+        say(solid ? "a turning surface, two cycles on" : "a turning sky, two cycles on", turning);
+        check(turning.ok && near_(turning.trail, kSky) && near_(turning.line, kSky), "clear trails: what no frame of the last cycle shows is taken out of a turning view");
+    }
+    {   // Three frames ago the line was where the motion says the surface came from. The jitter of the frames since sums to nothing, as a cycle's does.
+        const float step = clearTrailsMotion(observedMotionAll, w * 5 / 8, h / 4, 0);
+        check(std::fabs(step) > 1, "clear trails: the fixture's surface turns by more than a pixel a frame");
+        each = [&](int i) {
+            column(i == frames - 4 ? int(std::lround(w * 5 / 8 + 3 * step)) : -1);
+            f.previousJitterX = f.jitterX;
+            f.jitterX = expectedJx = i == frames - 1 ? .25f : i == frames - 2 ? -.25f : 0;
+        };
+        const Seen carried = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+        say("a line that moves with its surface", carried);
+        check(carried.ok && near_(carried.line, kLine), "clear trails: a line the last frames showed stays with the surface it moves with");
+        f.jitterX = f.previousJitterX = expectedJx = .25f;
+    }
     each = nullptr;
     frames = 2;
 
-    // 7
+    // 8
     auto hdrTexture = texture(device, w, h, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, radiance.data(), w * 4);
     auto hdrView = view(device, hdrTexture.Get());
     f.color = hdrView.Get();

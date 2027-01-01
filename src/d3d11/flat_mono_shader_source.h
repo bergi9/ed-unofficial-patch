@@ -707,9 +707,9 @@ uint refusalClassAt(float2 rasterUv) {
 // they are as narrow as a star. So a sky pixel (no depth) that moves is also held to the frame's range outright, except above it where the frame has
 // something small and bright of its own there (its brightest sample over one and a half times its darkest): a star's peak may stand out by eight
 // times that. A solid surface is not: a hull's edge or a railing can fall between every sample of a frame, and would flicker with the jitter. Nor
-// is a still sky, for the same reason. Where nothing moves the pixel is held to the slope of the current colours around it instead (TrailPlane),
-// give or take the detail the last frames had there (remember): a full jitter cycle samples every edge, so a real line has its room in every frame,
-// and what the model has left over from a glow, which it can keep for as long as the picture stands still, has none. The memory holds that detail and
+// is a still sky, for the same reason. Every pixel is then held to the slope of the current colours around it (TrailPlane), give or take the detail
+// the last frames had there (remember, which follows the motion): a full jitter cycle samples every edge, so a real line has its room in every
+// frame, and what the model has left over from a glow, which it can keep for as long as the picture stands still, has none. The memory holds that detail and
 // not the colours themselves: a glow that flares up or dies down runs through a wide range of them, and the dark lines the model draws in it were
 // inside that range. Until a cycle is known a surface at rest is left to the model, unless it is as far as only a planet is: that has no edges that
 // thin.
@@ -731,6 +731,9 @@ TrailPlane trailPlane(float3 v[9]) {
 // How much of that detail a still picture may stand off the plane by: a line's height is three times the least it shows, and a cycle's samples need
 // not hit its middle.
 static const float kTrailDetailRoom=4;
+// Detail below this is none: the game draws its glows from small 8-bit textures, whose steps, several texels apart on the screen, stand off the plane by
+// half a level or so, and four times that would leave the model's lines in. One 8-bit level on the copy route, as a part of the radiance on the HDR one.
+static const float kTrailStep=1.0/255,kTrailStepHdr=.02;
 // resolved: the model's colour at uv, which samples both pictures; rasterUv: the same place in this frame's jittered one.
 float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
     const int2 hi=int2(size.xy)-1,centre=int2(rasterUv*float2(size.xy));
@@ -757,16 +760,17 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
         if(!solid)resolved=lerp(resolved,clamp(resolved,low,high+room),moving);
     }
     // Not only outside the 3x3's range: on a glow's slope a faint line is within it.
-    [branch]if(moving<1 && (debug.w&512u)!=0) {
+    [branch]if((debug.w&512u)!=0) {
         const TrailPlane p=trailPlane(v);
         const float2 at=rasterUv*float2(size.xy)-.5-float2(centre);
         const float3 here=clamp(p.mean+p.right*at.x+p.down*at.y,low,high);
         const float2 spans=TrailMemory.Load(int3(clamp(centre,0,hi),0)).xy;
-        // Half an 8-bit level on the copy route and a hundredth of the radiance on the HDR one are no line anybody sees.
-        const float room=kTrailDetailRoom*max(spans.x,spans.y)+(route.x!=0?.01*trailLuma(here):.5/255);
+        // Half a step is no line anybody sees.
+        const float step=route.x!=0?kTrailStepHdr*trailLuma(here):kTrailStep;
+        const float room=kTrailDetailRoom*max(max(spans.x,spans.y)-step,0)+.5*step;
         const float whole=trailLuma(resolved-here);
         // Towards this frame's own colour, as far as brings the brightness back into the room.
-        if(abs(whole)>room)resolved=lerp(resolved,here,(1-room/abs(whole))*(1-moving));
+        if(abs(whole)>room)resolved=lerp(resolved,here,1-room/abs(whole));
     }
     return resolved;
 }
@@ -774,7 +778,8 @@ float3 trailCleared(float3 resolved,float2 uv,float2 rasterUv) {
 R"HLSL(
 // What trailCleared allows a still picture: the most detail around each render pixel (TrailPlane) over the running span of one jitter cycle (x) and
 // over the one before it (y), so the two together always cover the last whole cycle. After a reset the span before is not known and allows
-// everything.
+// everything, and so does a pixel that was off the screen. The memory is read where the motion says the pixel was; the jitter is added before that is
+// rounded to a texel, or a slow turn would round the same way in every frame and leave the detail behind.
 [numthreads(8,8,1)]
 void remember(uint3 id:SV_DispatchThreadID) {
     if(any(id.xy>=size.xy))return;
@@ -782,8 +787,9 @@ void remember(uint3 id:SV_DispatchThreadID) {
     float3 v[9];
     [unroll]for(int s=0;s<9;++s)v[s]=Color.Load(int3(clamp(int2(id.xy)+int2(s%3,s/3)-1,0,hi),0)).rgb;
     const float detail=min(trailPlane(v).detail,65504);
-    float2 spans=TrailMemory.Load(int3(id.xy,0)).xy;
-    if((debug.w&2048u)!=0)spans=float2(0,65504);
+    const int2 from=int2(floor(float2(id.xy)+.5+Motion.Load(int3(id.xy,0))+jitter.xy));
+    float2 spans=TrailMemory.Load(int3(from,0)).xy;
+    if((debug.w&2048u)!=0 || any(from<0) || any(from>hi))spans=float2(0,65504);
     else if((debug.w&1024u)!=0)spans=float2(0,spans.x);
     OutColor[id.xy]=float4(max(spans.x,detail),spans.y,0,0);
 }

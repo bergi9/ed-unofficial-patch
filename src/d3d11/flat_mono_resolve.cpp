@@ -1734,6 +1734,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
         const uint32_t next=g.trailLast^1u;
         ID3D11Buffer* rememberCb=g.constants.Get();context->CSSetConstantBuffers(0,1,&rememberCb);
         context->CSSetShaderResources(0,1,&colorSrv);
+        context->CSSetShaderResources(4,1,&finishMotion);
         ID3D11ShaderResourceView* before=g.trailMemory[g.trailLast].srv.Get();context->CSSetShaderResources(19,1,&before);
         ID3D11UnorderedAccessView* memory=g.trailMemory[next].uav.Get();context->CSSetUnorderedAccessViews(4,1,&memory,nullptr);
         context->CSSetShader(g.remember.Get(),nullptr,0);context->Dispatch((f.renderWidth+7)/8,(f.renderHeight+7)/8,1);
