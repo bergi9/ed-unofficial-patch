@@ -410,7 +410,7 @@ inline void mutationChecks(Rig& r) {
 inline void sourceTests() {
     const std::string source = edvr::kFlatMonoShaderSource;
     const size_t at = source.find("void taa(");
-    const size_t end = at == std::string::npos ? at : source.find("void finish(", at);
+    const size_t end = at == std::string::npos ? at : source.find("\n}\n", at);   // the function's own closing brace
     const std::string taa = at == std::string::npos || end == std::string::npos ? std::string() : source.substr(at, end - at);
     check(!taa.empty() && taa.find("if(historyDepthMatches(previous,ExpectedDepth.Load(int3(q,0))))weight=.9;") != std::string::npos,
           "taa history depth: taa() asks the shared history depth check (the best of four texels, 1% with a 1e-6 floor) before it trusts history");

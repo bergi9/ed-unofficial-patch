@@ -620,10 +620,14 @@ inline int flatHdrCrumbWiringTests() {
                count(finish, "c=OverlayColor.SampleLevel(") == 0 && count(finish, "OverlayColor.SampleLevel(") == 1,
            "no covered pixel takes a whole sample of either texture as its colour: the overlay's sample is read once, for the sum");
     expect(count(resolve, "overlay?g.rawOverlay.srv.Get():g.color.srv.Get()") == 0 &&
-               count(solve, "ID3D11ShaderResourceView* paintViews[17]={colorSrv,nullptr,nullptr,nullptr,nullptr,") == 1 &&
-               count(solve, "ID3D11ShaderResourceView* views[17]={colorSrv,nullptr,nullptr,nullptr,nullptr,") == 1 &&
+               count(solve, "ID3D11ShaderResourceView* paintViews[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,") == 1 &&
+               count(solve, "ID3D11ShaderResourceView* views[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,") == 1 &&
                count(solve, "overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};") == 2,
            "both finish draws read the clean H at t0 in every frame, and bind the mask at t12 and the raw H at t16 in an overlay frame alone");
+    expect(count(solve, "const bool clearing=(constants.debug[3]&256u)!=0;") == 1 &&
+               count(solve, "ID3D11ShaderResourceView* const finishDepth=clearing?g.depth[depthIndex].srv.Get():nullptr;") == 1 &&
+               count(solve, "ID3D11ShaderResourceView* const finishMotion=clearing?g.motion.srv.Get():nullptr;") == 1,
+           "the finish gets the depth at t1 and the motion at t4 only where it clears DLSS's trails");
     expect(count(solve, "paintViews,overlay?17:13);") == 1 && count(solve, "views,overlay?17:8);") == 1 &&
                count(draw, "ID3D11ShaderResourceView* none[17]={};context->PSSetShaderResources(0,viewCount,none);") == 1,
            "the finish draws bind seventeen views in an overlay frame, otherwise thirteen with the refusal paint and eight without, and unbind as many");

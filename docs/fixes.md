@@ -196,9 +196,12 @@ The game gives an engine's glow, its exhaust plume and other lights no motion
 of their own, so DLSS moves them with the sky behind them and a faint trail
 stays where the light was. `fix.dlss_clear_trails` compares DLSS's picture with
 the current frame after each step, as TAA does inside its own, and takes back
-what is only left over. Small stars and fine lines are left to DLSS, so they do
-not start to flicker. It is `on` by default, on a flat screen only, with DLSS
-and DLAA. Flown on 2027-01-01: the trails were no longer visible.
+what is only left over. Small stars are left to DLSS, and so is any surface at
+rest on the screen, such as a station's railings seen from the pad: such lines
+can be thinner than the gaps between a frame's samples, and would flicker. It is
+`on` by default, on a flat screen only, with DLSS and DLAA. Flown on 2027-01-01:
+the trails were no longer visible, but some still lines flickered. Leaving
+surfaces at rest alone came after that flight and has not been flown.
 
 ### Weapons fire and faces
 

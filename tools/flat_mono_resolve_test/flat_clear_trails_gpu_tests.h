@@ -2,10 +2,11 @@
 // What the finish takes back from DLSS's picture (FlatMonoResolveFrame::clearTrails, fix.dlss_clear_trails), on WARP. The stub backend hands over a
 // picture made here: this frame's, plus a broad patch and a thin line nothing in the frame accounts for (a trail, and what a
 // model's grid leaves of one) and one texel far brighter than the frame's own sample of it (a star).
-//   1  the copy route, at the display's size and above it, with a raster phase: the trail and the line go, the star stays, the rest is left alone
+//   1  the copy route over a turning sky, at the display's size and above it, with a raster phase: the trail and the line go, the star stays
 //   2  control: with the flag off, and under FSR with it on, the backend's picture comes through
 //   3  a frame brighter than the backend's picture is filled in as well
-//   4  the HDR route does the same through its pixel shader
+//   4  a still sky keeps the line, a moving surface too, and a surface at rest is the backend's picture untouched (thin edges would flicker)
+//   5  the HDR route does the same through its pixel shader
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -17,6 +18,11 @@ inline uint16_t clearTrailsHalf(float v) {   // positive normal values only
     return uint16_t(((e + 14) << 10) + int((m * 2 - 1) * 1024 + .5f));
 }
 
+inline float clearTrailsMotion(const std::vector<float>& motion, UINT x, UINT y, int c) {   // the motion the backend was last handed, at a texel
+    const size_t i = (size_t(y) * ResolveFixture::w + x) * 2 + c;
+    return i < motion.size() ? motion[i] : 0;
+}
+
 inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* context) {
     using Microsoft::WRL::ComPtr;
     using edvr::FlatMonoResolveMode;
@@ -24,7 +30,7 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     ResolveFixture env(device, context);
     constexpr float kSky = .0625f, kTrail = .25f, kLine = .125f, kStar = .875f, kStarSample = .25f;
     const UINT starX = w * 13 / 16, starY = h / 2;   // in the frame
-    std::vector<float> z(size_t(w) * h, .01f);
+    std::vector<float> z(size_t(w) * h, 0.f);   // sky
     auto depthTexture = texture(device, w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, z.data(), w * 4);
     auto depthView = view(device, depthTexture.Get());
 
@@ -48,6 +54,22 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     camera(f.camera);
     camera(f.previousCamera);
     env.engine(f);
+    // What the frames show: sky or a surface, at rest or turning past by a pixel and a half a frame.
+    const auto world = [&](bool solid, bool moving) {
+        std::fill(z.begin(), z.end(), solid ? .01f : 0.f);
+        context->UpdateSubresource(depthTexture.Get(), 0, nullptr, z.data(), w * 4, 0);
+        camera(f.camera);
+        if (!moving) return;
+        const float c = std::cos(.19f), s = std::sin(.19f);
+        for (int col = 0; col < 4; ++col) {
+            const float x = f.camera[0][col], view = f.camera[2][col];
+            f.camera[0][col] = c * x - s * view;
+            f.camera[2][col] = s * x + c * view;
+        }
+        const float x = f.camera[4][0], view = f.camera[4][2];
+        f.camera[4][0] = c * x - s * view;
+        f.camera[4][2] = s * x + c * view;
+    };
     struct Seen { bool ok; float trail, line, sky, star; };
     const char* reason = nullptr;
     // Two frames (the first of a run is a reset, where every pixel is the current one), then the three places.
@@ -112,9 +134,12 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     f.precise = true;
     f.jitterX = f.previousJitterX = expectedJx = .25f;
     f.jitterY = f.previousJitterY = expectedJy = -.375f;
+    world(false, true);
     for (const UINT size : {w, 2 * w}) {
         const Seen on = run(FlatMonoResolveMode::Dlss, size, true, kSky, kTrail, nullptr);
         say(size == w ? "DLSS at the display's size" : "DLSS below it", on);
+        const float moved = std::hypot(clearTrailsMotion(observedMotionAll, 4, 8, 0), clearTrailsMotion(observedMotionAll, 4, 8, 1));
+        check(moved > 1 && moved < 4, "clear trails: the fixture's sky moves by more than a pixel a frame");
         check(on.ok && near_(on.trail, kSky), "clear trails: a broad patch this frame does not have is taken back");
         check(on.ok && near_(on.star, kStar), "clear trails: a star this frame sampled at under a third of its brightness is kept");
         check(on.ok && near_(on.line, kSky), "clear trails: a thin line this frame does not have is taken out");
@@ -128,11 +153,22 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     check(dark.ok && near_(dark.trail, kSky), "clear trails: a dark trail is filled in as well");
 
     // 4
+    struct Case { const char* what; bool solid, moving; float trail, line; };
+    const Case cases[] = {{"a still sky", false, false, kSky, kLine}, {"a moving surface", true, true, kSky, kLine}, {"a surface at rest", true, false, kTrail, kLine}};
+    for (const Case& k : cases) {
+        world(k.solid, k.moving);
+        const Seen s = run(FlatMonoResolveMode::Dlss, 2 * w, true, kSky, kTrail, nullptr);
+        say(k.what, s);
+        check(s.ok && near_(s.trail, k.trail) && near_(s.line, k.line) && near_(s.star, kStar) && near_(s.sky, kSky), k.what);
+    }
+
+    // 5
     auto hdrTexture = texture(device, w, h, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, radiance.data(), w * 4);
     auto hdrView = view(device, hdrTexture.Get());
     f.color = hdrView.Get();
     f.precise = false;
     f.hdr = true;
+    world(false, true);
     for (const auto mode : {FlatMonoResolveMode::Dlss, FlatMonoResolveMode::Fsr}) {
         const bool dlss = mode == FlatMonoResolveMode::Dlss;
         context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
@@ -144,6 +180,10 @@ inline int clearTrailsGpuTests(ID3D11Device* device, ID3D11DeviceContext* contex
     context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
     const Seen hdrOff = run(FlatMonoResolveMode::Dlss, w, false, kSky, kTrail, hdrTexture.Get());
     check(hdrOff.ok && near_(hdrOff.trail, kTrail), "clear trails: control, the HDR route with the flag off");
+    world(true, false);
+    context->UpdateSubresource(hdrTexture.Get(), 0, nullptr, radiance.data(), w * 4, 0);
+    const Seen hdrRest = run(FlatMonoResolveMode::Dlss, w, true, kSky, kTrail, hdrTexture.Get());
+    check(hdrRest.ok && near_(hdrRest.trail, kTrail) && near_(hdrRest.line, kLine), "clear trails: the HDR route leaves a surface at rest alone");
     edvr::flatMonoResolveReset();
     expectedJx = expectedJy = 0;
     return 0;

@@ -1691,6 +1691,10 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
     if(hdr && ok)++stats.hdrBackend;
     if(!ok) {++stats.backendFailures;g.history=false;g.prevDepthDirect=false;stats.currentContinueRun=0;return false;}
     if(g_stageHook) g_stageHook(context, 3u);
+    // What clearing the trails asks of the finish beside the two pictures: whether a surface is there, and how far it moved. Null without it.
+    const bool clearing=(constants.debug[3]&256u)!=0;
+    ID3D11ShaderResourceView* const finishDepth=clearing?g.depth[depthIndex].srv.Get():nullptr;
+    ID3D11ShaderResourceView* const finishMotion=clearing?g.motion.srv.Get():nullptr;
     if(hdr) {
         // The result goes back into the game's HDR target through a pixel-shader draw: per pixel the backend's output,
         // or the raw input where the rejection mask says the history is not to be trusted; for EDVR's TAA (route y) its
@@ -1700,12 +1704,12 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
         // clean), instead of showing the raw frame there.
         if(paintNow) {
             // The refusal view: the same draw with the prep's class texture at t11, which the finish paints from.
-            ID3D11ShaderResourceView* paintViews[17]={colorSrv,nullptr,nullptr,nullptr,nullptr,
+            ID3D11ShaderResourceView* paintViews[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
                 g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,g.klass.srv.Get(),
                 overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};
             drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,paintViews,overlay?17:13);
         } else {
-            ID3D11ShaderResourceView* views[17]={colorSrv,nullptr,nullptr,nullptr,nullptr,
+            ID3D11ShaderResourceView* views[17]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
                 g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,nullptr,
                 overlay?f.overlayCoverage:nullptr,nullptr,nullptr,nullptr,overlay?g.rawOverlay.srv.Get():nullptr};
             drawHdrTarget(context,g.finishHdr.Get(),f.renderWidth,f.renderHeight,views,overlay?17:8);
@@ -1716,7 +1720,7 @@ bool flatMonoResolve(ID3D11Device* device,ID3D11DeviceContext* context,const Fla
         context->ClearState();
         ID3D11Buffer* cb0=g.constants.Get();context->CSSetConstantBuffers(0,1,&cb0);
         // t11 is the prep's class texture, bound only for the refusal view (the finish paints from it when debug.y says so).
-        ID3D11ShaderResourceView* views[12]={colorSrv,nullptr,nullptr,nullptr,nullptr,
+        ID3D11ShaderResourceView* views[12]={colorSrv,finishDepth,nullptr,nullptr,finishMotion,
             g.rejection.srv.Get(),nullptr,resolvedOutSrv,nullptr,nullptr,nullptr,paintNow?g.klass.srv.Get():nullptr};
         context->CSSetShaderResources(0,paintNow?12:8,views);
         ID3D11SamplerState* sampler=g.sampler.Get();context->CSSetSamplers(0,1,&sampler);
