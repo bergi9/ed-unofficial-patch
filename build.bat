@@ -1438,7 +1438,7 @@ exit /b 0
 :rig_hdr_output_test
 echo [edup] === hdr_output_test.exe ===
 REM visual.hdr_output on WARP: the scRGB pass over the shipped dither's own 8-bit picture, and the Present wiring by text.
-REM --live (not run here) puts a small window on the screen and takes it with the real swap chain.
+REM --live (not run here) (and --live-flip) puts a small window on the screen and covers it with the real layer.
 if not exist "%OBJ%\hdr_output_test" mkdir "%OBJ%\hdr_output_test"
 %CC% /nologo /O2 /MT /std:c++17 /EHsc /W4 /DWIN32_LEAN_AND_MEAN /DNOMINMAX ^
     /D_CRT_SECURE_NO_WARNINGS /I"%GEN%" ^

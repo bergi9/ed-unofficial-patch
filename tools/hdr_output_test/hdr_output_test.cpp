@@ -8,8 +8,9 @@
 //  - THE STATE. The game's compute bindings are back after the pass.
 //  - THE WIRING in device_hook.cpp, by text, with a control.
 //   hdr_output_test --dry-run | --self-test <repo root>
-//   hdr_output_test --live     a small window on the first HDR monitor, taken by the real swap chain and measured on the desktop
-//                              (desktop duplication, that window only). By hand: it needs a monitor in HDR mode and lights it briefly.
+//   hdr_output_test --live | --live-flip   a small window on the first HDR monitor, covered by the real layer and measured on the desktop
+//                              (desktop duplication, that window only), with the old and the flip kind of swap chain under it. By hand: it
+//                              needs a monitor in HDR mode and lights it briefly.
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -307,7 +308,9 @@ struct Live {
     }
 };
 
-int live() {
+// `flip`: Elite's swap chain is of the flip kind, which its window had on 2027-01-01; else the old bit-block one.
+int live(bool flip) {
+    std::printf("Elite's swap chain: %s\n", flip ? "flip model" : "bit-block");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     edvr::g_runtimeProfile = edvr::RuntimeProfile::Flat;
     Live l;
@@ -338,16 +341,16 @@ int live() {
     l.window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wc.lpszClassName, L"ED-UP HDR test", WS_POPUP, l.desktop.left + 80, l.desktop.top + 80,
                                W, H, nullptr, nullptr, wc.hInstance, nullptr);
     ShowWindow(l.window, SW_SHOWNOACTIVATE);
-    DXGI_SWAP_CHAIN_DESC sd{};   // Elite's: the old bit-block kind
+    DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferDesc.Width = W;
     sd.BufferDesc.Height = H;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.SampleDesc.Count = 1;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.BufferCount = 1;
+    sd.BufferCount = flip ? 2 : 1;
     sd.OutputWindow = l.window;
     sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    sd.SwapEffect = flip ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD;
     if (FAILED(l.factory->CreateSwapChain(l.t.dev.Get(), &sd, &l.game))) return 1;
     const DXGI_FORMAT want[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
     const HRESULT dup = output->DuplicateOutput1(l.t.dev.Get(), 0, 1, want, &l.screen);
@@ -378,10 +381,15 @@ int live() {
     check(SUCCEEDED(l.game->ResizeBuffers(0, W * 2, H * 2, DXGI_FORMAT_UNKNOWN, 0)), "Elite can still resize its own back buffer");
     check(near_(run("on: resized", nullptr, 0xFFFFFFFFu, W * 2, H * 2, true).first, on, 0.02), "the resized picture is on the screen");
     cfg.set("visual.hdr_output", "off");
-    check(near_(run("off again: white", nullptr, 0xFFFFFFFFu, W * 2, H * 2, true).first, sdr, 0.02), "off again, white is Elite's");
-    check(near_(run("off again: level 4", nullptr, 0xFF040404u, W * 2, H * 2, true).first, sdrDark, 0.05), "off again, the dark level is Elite's");
+    check(near_(run("off again: white", nullptr, 0xFFFFFFFFu, W * 2, H * 2, false).first, sdr, 0.02), "off again, white is Elite's");
+    check(near_(run("off again: level 4", nullptr, 0xFF040404u, W * 2, H * 2, false).first, sdrDark, 0.05), "off again, the dark level is Elite's");
     cfg.set("visual.hdr_output", "on");
-    run("on again", nullptr, 0xFFFFFFFFu, W * 2, H * 2, true);
+    check(near_(run("on again", nullptr, 0xFFFFFFFFu, W * 2, H * 2, true).first, on, 0.02), "on again, white is back");
+    SetWindowPos(l.window, nullptr, 0, 0, W, H, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    for (uint64_t i = 0; i < 12; ++i) l.frame(nullptr, i, 0xFFFFFFFFu, W * 2, H * 2);
+    const auto fitted = l.nits(static_cast<int>(W) - 4);
+    std::printf("%-44s left %8.3f nits, right %8.3f nits\n", "on: a back buffer larger than the window", fitted.first, fitted.second);
+    check(near_(fitted.first, on, 0.02) && near_(fitted.second, on, 0.02), "a back buffer larger than the window is fitted to it");
     DestroyWindow(l.window);
     std::printf("hdr_output_test --live: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
@@ -394,9 +402,10 @@ int main(int argc, char** argv) {
         std::puts("Would run the HDR pass on WARP and read the Present wiring; writes no files and shows no window.");
         return 0;
     }
-    if (argc == 2 && !std::strcmp(argv[1], "--live")) return live();
+    if (argc == 2 && !std::strcmp(argv[1], "--live")) return live(false);
+    if (argc == 2 && !std::strcmp(argv[1], "--live-flip")) return live(true);
     if (argc != 3 || std::strcmp(argv[1], "--self-test")) {
-        std::puts("usage: hdr_output_test --dry-run | --self-test <repo root> | --live");
+        std::puts("usage: hdr_output_test --dry-run | --self-test <repo root> | --live | --live-flip");
         return 2;
     }
     edvr::g_runtimeProfile = edvr::RuntimeProfile::Flat;

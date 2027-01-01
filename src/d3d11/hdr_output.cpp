@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_6.h>
+#include <dcomp.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -29,7 +30,7 @@ constexpr UINT kBuffers = 3;
 constexpr uint64_t kDisplayCheckMs = 1000;
 constexpr uint64_t kWindowMs = 5000;
 constexpr float kDefaultWhite = 200.0f, kDefaultPeak = 600.0f;   // where Windows names none
-constexpr DXGI_FORMAT kHdrFormat = DXGI_FORMAT_R16G16B16A16_FLOAT, kSdrFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 struct Settings {
     uint32_t generation = ~0u;
@@ -45,22 +46,24 @@ struct Display {
 
 struct State {
     Ptr<IDXGIFactory2> factory;
-    bool tearing = false;
     Settings settings;
     Display display;
     uint64_t displayMs = 0;
-    // The swap chain on Elite's window, and what it is at now.
+    // The layer over Elite's window: a composition swap chain, the content of the one visual.
     Ptr<IDXGISwapChain3> chain;
+    Ptr<IDCompositionDevice> composition;
+    Ptr<IDCompositionTarget> target;
+    Ptr<IDCompositionVisual> visual;
     HWND window = nullptr;
     UINT width = 0, height = 0;
-    bool hdr = false;          // presents scRGB; else plain SDR
+    LONG clientWidth = 0, clientHeight = 0;   // the client area the visual is scaled to
     bool stale = false;        // a Present or a resize failed: resized before the next frame
-    bool refused = false;      // the swap chain could not be made: not tried again until the setting is switched
+    bool refused = false;      // the layer could not be made: not tried again until the setting is switched
     const char* aside = nullptr;   // the last reason said for standing aside
     unsigned failures = 0;
     // The 5 s window.
     uint64_t windowMs = 0;
-    uint32_t frames = 0, hdrFrames = 0, preciseFrames = 0;
+    uint32_t frames = 0, preciseFrames = 0;
 };
 State& g = *new State;   // leaked on purpose: no D3D object is released from static destruction under the loader lock
 FaultBudget g_budget("hdrOutput.convert", 4);
@@ -100,10 +103,6 @@ bool makeFactory() {
     HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
     g.factory.Reset();
     if (!dxgi || !loadProc(dxgi, "CreateDXGIFactory2", create) || FAILED(create(0, IID_PPV_ARGS(&g.factory)))) return false;
-    Ptr<IDXGIFactory5> fifth;
-    BOOL allow = FALSE;
-    g.tearing = SUCCEEDED(g.factory.As(&fifth)) &&
-        SUCCEEDED(fifth->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))) && allow;
     return true;
 }
 
@@ -163,73 +162,105 @@ HdrLook lookNow() {
     return look;
 }
 
-UINT chainFlags() { return g.tearing ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u; }
-
-HRESULT setColorSpace() {
-    return g.chain->SetColorSpace1(g.hdr ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-}
-
-void releaseChain(ID3D11DeviceContext* ctx) {
+// Elite's own picture is on the screen again from the next composition; Elite's swap chain was never touched.
+void releaseLayer(ID3D11DeviceContext* ctx, const char* why) {
     if (!g.chain) return;
+    if (g.target) g.target->SetRoot(nullptr);
+    if (g.composition) g.composition->Commit();
+    g.visual.Reset();
+    g.target.Reset();
+    g.composition.Reset();
     g.chain.Reset();
     g.window = nullptr;
-    if (ctx) ctx->Flush();   // a flip-model swap chain leaves its window only when the deferred destruction has run
+    g.clientWidth = g.clientHeight = 0;
+    hdrConvertRelease();
+    if (ctx) ctx->Flush();
+    Log::get().note("hdr output: off (%s); Elite presents its own picture again", why);
 }
 
-// Only for an HDR frame: a window that never was in HDR is left to Elite.
-bool makeChain(ID3D11Device* device, HWND window, UINT width, UINT height) {
+// The picture is stretched to the client area, as Elite's own swap chain is. The composition takes the matrix with the frame that follows.
+HRESULT fitVisual() {
+    RECT client{};
+    if (!GetClientRect(g.window, &client) || client.right <= 0 || client.bottom <= 0) return S_OK;   // minimised
+    if (client.right == g.clientWidth && client.bottom == g.clientHeight) return S_OK;
+    const D2D_MATRIX_3X2_F fit{static_cast<float>(client.right) / g.width, 0.0f, 0.0f, static_cast<float>(client.bottom) / g.height, 0.0f, 0.0f};
+    HRESULT hr = g.visual->SetTransform(fit);
+    if (SUCCEEDED(hr)) hr = g.composition->Commit();
+    if (SUCCEEDED(hr)) {
+        g.clientWidth = client.right;
+        g.clientHeight = client.bottom;
+    }
+    return hr;
+}
+
+bool makeLayer(ID3D11Device* device, HWND window, UINT width, UINT height, UINT eliteSwapEffect) {
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = width;
     desc.Height = height;
-    desc.Format = kHdrFormat;
+    desc.Format = kFormat;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     desc.BufferCount = kBuffers;
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-    desc.Flags = chainFlags();
-    // The factory is ED-UP's own: device_hook.cpp's creation hook acts only on Elite's.
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    typedef HRESULT(WINAPI * CreateComposition)(IDXGIDevice*, REFIID, void**);
+    CreateComposition create = nullptr;
+    const HMODULE dcomp = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    Ptr<IDXGIDevice> dxgi;
     Ptr<IDXGISwapChain1> made;
-    HRESULT hr = g.factory ? g.factory->CreateSwapChainForHwnd(device, window, &desc, nullptr, nullptr, &made) : E_FAIL;
-    if (SUCCEEDED(hr)) hr = made.As(&g.chain);
-    g.hdr = true;
-    if (SUCCEEDED(hr)) hr = setColorSpace();
-    if (FAILED(hr)) {
-        g.chain.Reset();
-        g.refused = true;
-        noteFailure("making the swap chain", hr);
-        aside("no HDR swap chain could be made on Elite's window");
-        return false;
-    }
-    g.factory->MakeWindowAssociation(window, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
+    const char* step = "loading dcomp.dll";
+    HRESULT hr = g.factory && dcomp && loadProc(dcomp, "DCompositionCreateDevice", create) ? S_OK : E_FAIL;
+    const auto next = [&](const char* what, auto&& call) {
+        if (FAILED(hr)) return;
+        step = what;
+        hr = call();
+    };
+    next("asking the device for DXGI", [&] { return device->QueryInterface(IID_PPV_ARGS(&dxgi)); });
+    next("making the composition device", [&] { return create(dxgi.Get(), IID_PPV_ARGS(&g.composition)); });
+    // The factory is ED-UP's own, and a composition swap chain has no window: device_hook.cpp's creation hooks never see it.
+    next("making the swap chain", [&] { return g.factory->CreateSwapChainForComposition(device, &desc, nullptr, &made); });
+    next("asking for its colour space calls", [&] { return made.As(&g.chain); });
+    next("setting scRGB", [&] { return g.chain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); });
+    next("putting a layer on Elite's window", [&] { return g.composition->CreateTargetForHwnd(window, TRUE, &g.target); });
+    next("making the visual", [&] { return g.composition->CreateVisual(&g.visual); });
+    next("giving the visual its content", [&] { return g.visual->SetContent(g.chain.Get()); });
+    next("rooting the visual", [&] { return g.target->SetRoot(g.visual.Get()); });
     g.window = window;
     g.width = width;
     g.height = height;
+    g.clientWidth = g.clientHeight = 0;
     g.stale = false;
+    if (FAILED(hr)) {
+        noteFailure(step, hr);
+        g.visual.Reset();
+        g.target.Reset();
+        g.composition.Reset();
+        g.chain.Reset();
+        g.refused = true;
+        aside("no HDR layer could be made over Elite's window");
+        return false;
+    }
     g.aside = nullptr;
     const HdrLook look = lookNow();
-    Log::get().note("hdr output: on; Elite's window is presented by an scRGB swap chain, %ux%u, white %.0f nits, highlights up to %.0f nits, curve %s", width,
-                    height, look.whiteNits, look.whiteNits * hdrHeadroom(look), look.srgb ? "sRGB" : "2.2");
+    Log::get().note("hdr output: on; an scRGB layer covers Elite's window, %ux%u (Elite's swap effect %u), white %.0f nits, highlights up to %.0f nits, curve %s",
+                    width, height, eliteSwapEffect, look.whiteNits, look.whiteNits * hdrHeadroom(look), look.srgb ? "sRGB" : "2.2");
     return true;
 }
 
-bool shapeChain(UINT width, UINT height, bool hdr) {
-    if (!g.stale && width == g.width && height == g.height && hdr == g.hdr) return true;
-    HRESULT hr = g.chain->ResizeBuffers(kBuffers, width, height, hdr ? kHdrFormat : kSdrFormat, chainFlags());
-    const bool switched = hdr != g.hdr;
-    if (SUCCEEDED(hr)) {
-        g.hdr = hdr;
-        hr = setColorSpace();
-    }
-    g.stale = FAILED(hr);
+bool shapeLayer(UINT width, UINT height) {
+    if (!g.stale && width == g.width && height == g.height) return true;
+    HRESULT hr = g.chain->ResizeBuffers(kBuffers, width, height, kFormat, 0);
+    if (SUCCEEDED(hr)) hr = g.chain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
     if (FAILED(hr)) {
+        g.stale = true;
         noteFailure("resizing the swap chain", hr);
         return false;
     }
     g.width = width;
     g.height = height;
-    if (switched) Log::get().note("hdr output: Elite's window now shows %s", hdr ? "the HDR picture" : "Elite's own picture in SDR, through ED-UP's swap chain");
+    g.stale = false;
+    g.clientWidth = g.clientHeight = 0;   // the scale is another one
     return true;
 }
 
@@ -240,10 +271,10 @@ void logWindow(ID3D11DeviceContext* ctx, uint64_t now) {
     const bool counted = hdrConvertCensus(ctx, &c);
     const double all = counted ? 100.0 / c.pixels : 0.0;
     const HdrLook look = lookNow();
-    Log::get().note("hdr output 5s: frames=%u hdr=%u with-16-bit=%u white=%.0f peak=%.0f nits; last counted frame: 16-bit=%.1f%% brightened=%.2f%% brightest=%u nits",
-                    g.frames, g.hdrFrames, g.preciseFrames, look.whiteNits, look.whiteNits * hdrHeadroom(look), c.precise * all, c.brightened * all, c.brightestNits);
+    Log::get().note("hdr output 5s: frames=%u with-16-bit=%u white=%.0f peak=%.0f nits; last counted frame: 16-bit=%.1f%% brightened=%.2f%% brightest=%u nits",
+                    g.frames, g.preciseFrames, look.whiteNits, look.whiteNits * hdrHeadroom(look), c.precise * all, c.brightened * all, c.brightestNits);
     g.windowMs = now;
-    g.frames = g.hdrFrames = g.preciseFrames = 0;
+    g.frames = g.preciseFrames = 0;
 }
 
 }  // namespace
@@ -260,64 +291,69 @@ bool hdrOutputPresent(IDXGISwapChain* game, ID3D11Device* device, bool flat, UIN
     FlatComputeInternalScope internal;
     Ptr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);
-    DXGI_SWAP_CHAIN_DESC desc{};
-    Ptr<ID3D11Texture2D> back;
-    if (FAILED(game->GetDesc(&desc)) || FAILED(game->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
-    if (!desc.Windowed) {
-        releaseChain(ctx.Get());
-        aside("Elite is in exclusive fullscreen, where it presents for itself (Borderless and Windowed can show HDR)");
+    if (!on) {
+        releaseLayer(ctx.Get(), "the setting");
         return false;
     }
-    if (g.chain && desc.OutputWindow != g.window) releaseChain(ctx.Get());
+    DXGI_SWAP_CHAIN_DESC desc{};
+    Ptr<ID3D11Texture2D> back;
+    if (FAILED(game->GetDesc(&desc)) || FAILED(game->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+        releaseLayer(ctx.Get(), "Elite's back buffer is unreadable");
+        return false;
+    }
     D3D11_TEXTURE2D_DESC td{};
     back->GetDesc(&td);
-    refreshDisplay(desc.OutputWindow);
-    const bool usable = td.Format == kSdrFormat && td.SampleDesc.Count == 1;
-    bool hdr = on && g.display.hdr && usable && g_budget.shouldRun();
-    if (!g.chain) {
-        if (!hdr) {
-            aside(!g.display.hdr ? "the monitor is not in HDR mode (Windows: Settings, System, Display, HDR)"
-                      : usable   ? "the HDR pass failed too often"
-                                 : "Elite's back buffer has a format this cannot read");
-            return false;
-        }
-        if (!makeChain(device, desc.OutputWindow, td.Width, td.Height)) return false;
+    const char* why = nullptr;
+    if (!desc.Windowed) {
+        why = "Elite is in exclusive fullscreen (Borderless and Windowed can show HDR)";
+    } else if (td.Format != DXGI_FORMAT_R8G8B8A8_UNORM || td.SampleDesc.Count != 1) {
+        why = "Elite's back buffer has a format this cannot read";
+    } else if (!g_budget.shouldRun()) {
+        why = "the HDR pass failed too often";
+    } else {
+        refreshDisplay(desc.OutputWindow);
+        if (!g.display.hdr) why = "the monitor is not in HDR mode (Windows: Settings, System, Display, HDR)";
     }
+    if (why) {
+        releaseLayer(ctx.Get(), why);
+        aside(why);
+        return false;
+    }
+    if (g.chain && desc.OutputWindow != g.window) releaseLayer(ctx.Get(), "Elite has another window");
+    if (!g.chain && !makeLayer(device, desc.OutputWindow, td.Width, td.Height, static_cast<UINT>(desc.SwapEffect))) return false;
 
     const uint64_t now = GetTickCount64();
     uint32_t noise = 0;
-    ID3D11ShaderResourceView* const picture = hdr ? smoothGradientsPicture(&noise) : nullptr;
-    ID3D11Texture2D* source = nullptr;
-    if (hdr) {
-        // One frame in each 5 s window is counted, a second before its line.
-        static uint64_t countedWindow = 0;
-        const bool count = g.windowMs && g.windowMs != countedWindow && now - g.windowMs >= kWindowMs - 1000;
-        if (count) countedWindow = g.windowMs;
-        guardedBudget(g_budget, [&] { source = hdrConvert(ctx.Get(), back.Get(), picture, noise, lookNow(), count); });
-        if (!source) {
-            g_budget.charge();
-            noteFailure("the HDR pass", E_FAIL);
-            hdr = false;
-        }
+    ID3D11ShaderResourceView* const picture = smoothGradientsPicture(&noise);
+    // One frame in each 5 s window is counted, a second before its line.
+    static uint64_t countedWindow = 0;
+    const bool count = g.windowMs && g.windowMs != countedWindow && now - g.windowMs >= kWindowMs - 1000;
+    if (count) countedWindow = g.windowMs;
+    ID3D11Texture2D* made = nullptr;
+    guardedBudget(g_budget, [&] { made = hdrConvert(ctx.Get(), back.Get(), picture, noise, lookNow(), count); });
+    back.Reset();
+    if (!made) {
+        g_budget.charge();
+        noteFailure("the HDR pass", E_FAIL);
+        releaseLayer(ctx.Get(), "the HDR pass failed");
+        return false;
     }
-    if (!source) source = back.Get();
-    if (shapeChain(td.Width, td.Height, hdr) && (hdr || usable)) {
+    if (shapeLayer(td.Width, td.Height)) {
         Ptr<ID3D11Texture2D> target;
-        const HRESULT hr = g.chain->GetBuffer(0, IID_PPV_ARGS(&target));
-        if (SUCCEEDED(hr)) ctx->CopyResource(target.Get(), source);
+        HRESULT hr = g.chain->GetBuffer(0, IID_PPV_ARGS(&target));
+        if (SUCCEEDED(hr)) ctx->CopyResource(target.Get(), made);
         else noteFailure("reading the swap chain", hr);
     }
-    back.Reset();
-    flags &= ~static_cast<UINT>(DXGI_PRESENT_DO_NOT_SEQUENCE);   // the old kind's flag; a flip-model Present refuses it
-    if (syncInterval == 0 && g.tearing) flags |= DXGI_PRESENT_ALLOW_TEARING;
-    *result = g.chain->Present(syncInterval, flags);
+    // Not the old kind's DO_NOT_SEQUENCE, which a flip-model Present refuses, nor tearing, which a composed one has none of.
+    *result = g.chain->Present(syncInterval, flags & ~static_cast<UINT>(DXGI_PRESENT_DO_NOT_SEQUENCE | DXGI_PRESENT_ALLOW_TEARING));
     if (FAILED(*result)) {
         noteFailure("Present", *result);
         g.stale = true;
+    } else if (const HRESULT hr = fitVisual(); FAILED(hr)) {
+        noteFailure("fitting the layer to the window", hr);
     }
     ++g.frames;
-    if (hdr) ++g.hdrFrames;
-    if (hdr && picture) ++g.preciseFrames;
+    if (picture) ++g.preciseFrames;
     logWindow(ctx.Get(), now);
     return true;
 }

@@ -483,8 +483,7 @@ the game worked with. Menus and the HUD stay at Windows' "SDR content
 brightness". The picture is read with the 2.2 curve of an ordinary monitor, so
 dark parts are darker than Windows shows them in HDR mode;
 `visual.hdr_gamma = srgb` keeps Windows' lighter ones. It is `off` by default,
-and needs HDR on in Windows and Elite in Borderless or Windowed. Once on, ED-UP
-presents the game's window until the game closes, also after it is turned off.
+and needs HDR on in Windows and Elite in Borderless or Windowed.
 
 ### Cockpit glass
 
