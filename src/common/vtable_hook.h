@@ -105,6 +105,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace edvr {
@@ -510,6 +511,21 @@ public:
     // in reverse install order peels the stack exactly as it was built. The
     // live mode's stub page is NEVER freed; see the definition.
     void uninstall();
+
+    // InPlace: runs `work` with our entries out of the shared table, then puts
+    // them back. For making a second object of a hooked class while another
+    // tool watches that class. The Steam overlay hooks each new swap chain's
+    // Present and takes what the slot holds for the original: ours, whose own
+    // forward is Steam's hook, so the two called each other until the stack ran
+    // out, on the next Present (2027-01-01). With our entry out, it finds the
+    // function it already knows.
+    //
+    // An entry somebody writes while `work` runs becomes our forward: it cannot
+    // be a chainer of ours, which was not there to capture. A slot already
+    // re-pointed by another tool is left alone. On the thread that makes the
+    // object's calls: a call on another thread meanwhile misses our hooks. In
+    // the private modes, or uncommitted, `work` just runs.
+    void stepAside(const std::function<void()>& work);
 
     // Name the module that IMPLEMENTS these methods, if the caller knows it.
     //

@@ -550,6 +550,76 @@ static void dominantOtherModuleCells() {
 }
 
 // ---------------------------------------------------------------------------
+// STEP ASIDE: an overlay that hooks each new object of the class and keeps ONE
+// "original" for all of them, as the Steam overlay does with swap chains.
+static PFN_One g_overlayOriginal = nullptr;
+static int g_overlayDepth = 0, g_overlayDeepest = 0;
+
+static int overlayOne(IThing* self) {
+    if (++g_overlayDepth > g_overlayDeepest) g_overlayDeepest = g_overlayDepth;
+    // The stack is not really run out of: a loop is cut at a depth no chain has.
+    const int r = g_overlayDepth > 16 ? 0 : g_overlayOriginal(self) + 5;
+    --g_overlayDepth;
+    return r;
+}
+
+static void overlaySees(IThing* fresh) {
+    void** table = *reinterpret_cast<void***>(fresh);
+    if (table[0] == reinterpret_cast<void*>(&overlayOne)) return;   // hooked already
+    g_overlayOriginal = reinterpret_cast<PFN_One>(table[0]);
+    DWORD old = 0;
+    VirtualProtect(&table[0], sizeof(void*), PAGE_READWRITE, &old);
+    table[0] = reinterpret_cast<void*>(&overlayOne);
+    VirtualProtect(&table[0], sizeof(void*), old, &old);
+}
+
+static void stepAsideCells() {
+    RealThing real;
+    WrapThing game(&real), layer(&real);
+    IThing* g = &game;
+    IThing* l = &layer;
+    void** table = *reinterpret_cast<void***>(g);
+    void* const stock = table[0];
+    const auto put = [&](void* entry) {
+        DWORD old = 0;
+        VirtualProtect(&table[0], sizeof(void*), PAGE_READWRITE, &old);
+        table[0] = entry;
+        VirtualProtect(&table[0], sizeof(void*), old, &old);
+    };
+    const auto run = [&](bool overlayFirst, bool aside) {
+        g_overlayDeepest = 0;
+        if (overlayFirst) overlaySees(g);
+        VTableHook hook;
+        g_owner = &game;
+        hook.attach(&game);
+        hook.replace(0, reinterpret_cast<void*>(&thunkOne), reinterpret_cast<void**>(&g_realOne));
+        hook.commit();
+        if (aside) hook.stepAside([&] { overlaySees(l); });
+        else overlaySees(l);
+        const int a = g->one(), b = l->one();
+        const bool onTop = table[0] == reinterpret_cast<void*>(&thunkOne);
+        const int deepest = g_overlayDeepest;
+        hook.uninstall();
+        put(stock);
+        g_owner = nullptr;
+        return std::vector<int>{a, b, onTop ? 1 : 0, deepest};
+    };
+    check(run(true, false)[3] > 16, "without stepping aside, the overlay and the hook call each other",
+          "the fixture no longer shows the loop this cell is for");
+    check(run(true, true) == std::vector<int>({1106, 106, 1, 1}), "stepping aside, the overlay finds its own hook: both run once, on both objects",
+          "a loop, a lost hook, or a lost overlay");
+    check(run(false, true) == std::vector<int>({1106, 106, 1, 1}), "an overlay that arrives meanwhile becomes the forward, under our hook",
+          "a loop, a lost hook, or a lost overlay");
+    check(table[0] == stock && g->one() == 101, "uninstalled, the table is as it was", "an entry was left behind");
+
+    VTableHook idle;
+    bool ran = false;
+    idle.stepAside([&] { ran = true; });
+    check(ran, "a hook that is not installed just runs the work", "the work was skipped");
+    g_ownerHits = g_foreignForwarded = 0;   // the cells after these count their own
+}
+
+// ---------------------------------------------------------------------------
 // THE SLOT REGISTRY'S CELLS -- fixtures
 //
 // An object that is nothing but a vptr at a table of N executable entries, so a
@@ -584,6 +654,7 @@ int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     printf("edvr vtable / wrapper collision\n");
     dominantOtherModuleCells();
+    stepAsideCells();
 
     RealThing real;
     WrapThing wrapper(&real);

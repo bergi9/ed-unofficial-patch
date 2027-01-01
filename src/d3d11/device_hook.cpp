@@ -3420,6 +3420,11 @@ void hookSwapChain(IDXGISwapChain* swapChain) {
     }
 }
 
+void withoutSwapChainHooks(const std::function<void()>& work) {
+    if (g_state) g_state->swapChainHook.stepAside(work);
+    else work();
+}
+
 void hookFactoryForDevice(ID3D11Device* device) {
     if (!device) return;
     State& s = ensureState();

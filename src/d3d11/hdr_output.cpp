@@ -1,6 +1,7 @@
 // hdr_output.h says what and why.
 #include "hdr_output.h"
 
+#include "device_hook.h"   // withoutSwapChainHooks
 #include "flat_compute_readback.h"   // FlatComputeInternalScope
 #include "hdr_convert.h"
 #include "load_proc.h"
@@ -218,8 +219,12 @@ bool makeLayer(ID3D11Device* device, HWND window, UINT width, UINT height, UINT 
     };
     next("asking the device for DXGI", [&] { return device->QueryInterface(IID_PPV_ARGS(&dxgi)); });
     next("making the composition device", [&] { return create(dxgi.Get(), IID_PPV_ARGS(&g.composition)); });
-    // The factory is ED-UP's own, and a composition swap chain has no window: device_hook.cpp's creation hooks never see it.
-    next("making the swap chain", [&] { return g.factory->CreateSwapChainForComposition(device, &desc, nullptr, &made); });
+    // Without ED-UP's hooks on Elite's swap chain, which the Steam overlay would take for the real functions (vtable_hook.h, stepAside).
+    next("making the swap chain", [&] {
+        HRESULT created = E_FAIL;
+        withoutSwapChainHooks([&] { created = g.factory->CreateSwapChainForComposition(device, &desc, nullptr, &made); });
+        return created;
+    });
     next("asking for its colour space calls", [&] { return made.As(&g.chain); });
     next("setting scRGB", [&] { return g.chain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709); });
     next("putting a layer on Elite's window", [&] { return g.composition->CreateTargetForHwnd(window, TRUE, &g.target); });

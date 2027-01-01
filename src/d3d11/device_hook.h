@@ -10,6 +10,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "../common/vtable_hook.h"  // HookMode
@@ -36,6 +37,10 @@ namespace edvr {
 // SAME context -- one swapping the vptr while the other patches the table it
 // just orphaned. Sharing one answer removes the straddle entirely.
 HookMode contextHookModeFor(ID3D11DeviceContext* ctx);
+
+// Runs `work`, which makes a swap chain of ED-UP's own, with the hooks on Elite's swap chain out of the table all swap chains share
+// (VTableHook::stepAside says why: the Steam overlay). Render thread, where Elite presents.
+void withoutSwapChainHooks(const std::function<void()>& work);
 
 // The file name of the graphics wrapper (ReShade and its kind) that handles the immediate context's methods, when the
 // probe above found them outside Windows' d3d11.dll and the session hooks in place; null otherwise (nothing found, a

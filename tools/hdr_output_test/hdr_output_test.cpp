@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iterator>
 #include <set>
 
@@ -31,6 +32,7 @@ using namespace rig;
 namespace edvr {
 thread_local bool g_flatComputeInternal = false;
 void breadcrumb(const char*) {}
+void withoutSwapChainHooks(const std::function<void()>& work) { work(); }   // device_hook.cpp's; vtable_test holds its cells
 void vScreenSetRenderTargetsRaw(ID3D11DeviceContext* ctx, uint32_t n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv) {
     ctx->OMSetRenderTargets(n, rtvs, dsv);
 }

@@ -2725,6 +2725,36 @@ void VTableHook::uninstall() {
     forgetObject();
 }
 
+void VTableHook::stepAside(const std::function<void()>& work) {
+    if (!m_committed || usesPrivateTable()) {
+        work();
+        return;
+    }
+    const auto read = [&](const Patch& p) {
+        void* now = nullptr;
+        guarded("VTableHook::stepAside/read-slot", [&] { now = m_vtable[p.slot]; });
+        return now;
+    };
+    std::vector<bool> out(m_patches.size(), false);
+    for (size_t i = m_patches.size(); i-- > 0;) {
+        const Patch& p = m_patches[i];
+        out[i] = read(p) == p.replacement && writeEntry(m_vtable, p.slot, p.original, "step aside");
+    }
+    work();
+    for (size_t i = 0; i < m_patches.size(); ++i) {
+        Patch& p = m_patches[i];
+        if (!out[i]) continue;
+        void* const now = read(p);
+        if (now && now != p.original) {
+            if (!p.origOut) continue;   // no forward to re-point: theirs stays
+            // The forward first, the slot second, as in reclaim().
+            *p.origOut = now;
+            p.original = now;
+        }
+        writeEntry(m_vtable, p.slot, p.replacement, "step back");
+    }
+}
+
 // Everything this hook believed about the object it has just let go.
 //
 // One function because uninstall() has THREE exits -- copy-mode restored,
